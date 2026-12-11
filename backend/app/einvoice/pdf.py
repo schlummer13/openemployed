@@ -17,6 +17,8 @@ import facturx
 import segno.helpers
 from jinja2 import Environment, FileSystemLoader, pass_context, select_autoescape
 
+from app.domain.legal_forms import director_label
+
 UNIT_LABELS = {"C62": "Stück", "HUR": "Std.", "MIN": "Min.", "DAY": "Tag", "WEE": "Woche", "MON": "Monat",
                "ANN": "Jahr", "LS": "Pausch.", "KMT": "km"}
 
@@ -70,11 +72,13 @@ def _money(ctx: Any, value: str | Decimal | None) -> str:
 
 
 _env.filters.update(euro=_money, eur=_euro, date=_date, qty=_qty, rate=_rate, iban=_iban, neg=_neg,
-                    unit=lambda c: UNIT_LABELS.get(c, c))
+                    unit=lambda c: UNIT_LABELS.get(c, c), director_label=director_label)
 
 
 def girocode_data_uri(snapshot: dict[str, Any], number: str) -> str | None:
-    """EPC-QR-Code (GiroCode) für Überweisungen; nur bei positivem Betrag und vorhandener IBAN."""
+    """EPC-QR-Code (GiroCode) für SEPA-Überweisungen in EUR; nur bei positivem Betrag und vorhandener IBAN."""
+    if snapshot.get("currency", "EUR") != "EUR":
+        return None
     seller = snapshot["seller"]
     amount = Decimal(snapshot["totals"]["gross"])
     if not seller.get("iban") or amount <= 0 or amount > Decimal("999999999.99"):

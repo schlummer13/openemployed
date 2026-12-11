@@ -52,13 +52,15 @@ def parse_date(v: str) -> dt.date:
 
 
 COLUMN_ALIASES = {
-    "date": ("buchungstag", "buchungsdatum", "datum", "date", "settlement date", "settled at", "valuta", "wertstellung"),
-    "amount": ("betrag", "amount", "betrag (eur)", "amount (eur)", "umsatz"),
+    "date": ("buchungstag", "buchungsdatum", "booking date", "datum", "date", "settlement date", "settled at", "valuta",
+             "wertstellung", "value date", "created on"),
+    "amount": ("betrag", "amount", "betrag (eur)", "amount (eur)", "umsatz", "betrag in eur"),
     "counterparty": ("gegenpartei", "name", "counterparty name", "counterparty", "empfänger/auftraggeber", "auftraggeber/empfänger",
-                     "beguenstigter/zahlungspflichtiger", "begünstigter/zahlungspflichtiger"),
-    "reference": ("verwendungszweck", "reference", "referenz", "label", "beschreibung", "description"),
-    "iban": ("iban", "counterparty iban", "kontonummer/iban"),
-    "id": ("transaction id", "transaktions-id", "id"),
+                     "beguenstigter/zahlungspflichtiger", "begünstigter/zahlungspflichtiger", "empfänger", "empfaenger", "payee",
+                     "partner name", "partner", "merchant"),
+    "reference": ("verwendungszweck", "payment reference", "reference", "referenz", "label", "beschreibung", "description", "note"),
+    "iban": ("iban", "counterparty iban", "kontonummer/iban", "kontonummer", "account number", "partner iban"),
+    "id": ("transaction id", "transaktions-id", "id", "transferwise id", "wise id"),
 }
 
 

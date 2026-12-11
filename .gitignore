@@ -47,3 +47,6 @@ CLAUDE.local.md
 
 # Einmalige lokale Umstellung (nicht veröffentlichen)
 umstellung-auf-openemployed.sh
+
+# Separates Website-Repository (openemployed-website)
+website/

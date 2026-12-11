@@ -13,7 +13,7 @@ from tests.pgutil import ADMIN_URL
 from tests.test_invoices_pg import Env, env, setup_basics  # noqa: F401
 from tests.test_signatures_pg import FakeDocumenso, webhook_headers
 
-pdf = render_plain_pdf("<!doctype html><html><body><h1>Vertrag</h1><p>Text</p></body></html>")
+pdf = render_plain_pdf("<!doctype html><html><body><h1>Vertrag</h1><p>Text</p></body></html>") if ADMIN_URL else b"%PDF-1.4\n%%EOF\n"
 
 
 def test_form_rules() -> None:

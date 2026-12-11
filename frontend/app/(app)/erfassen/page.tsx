@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/Icon";
 import { Badge, Card } from "@/components/ui";
 import { formatEuro } from "@/lib/api";
-import { api, HttpError } from "@/lib/http";
+import { api, HttpError, upload } from "@/lib/http";
 
 interface Capture {
   key: string; name: string; preview: string | null; state: "upload" | "read" | "done" | "error"; message?: string;
@@ -29,20 +29,21 @@ export default function CapturePage() {
   const [items, setItems] = useState<Capture[]>([]);
   const camera = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
+  const urlsRef = useRef<string[]>([]);
+  useEffect(() => () => { for (const u of urlsRef.current) URL.revokeObjectURL(u); }, []);
   const update = (key: string, patch: Partial<Capture>) => setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
 
   async function handle(list: FileList | null) {
     for (const file of Array.from(list ?? [])) {
       const key = `${Date.now()}-${file.name}-${Math.random()}`;
       const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
+      if (preview) urlsRef.current.push(preview);
       setItems((l) => [{ key, name: file.name, preview, state: "upload" }, ...l]);
       try {
         const blob = await shrink(file);
-        const fd = new FormData();
-        fd.append("file", blob, blob === file ? file.name : file.name.replace(/\.\w+$/, "") + ".jpg");
-        const res = await fetch("/api/receipt-files", { method: "POST", body: fd });
-        const up = (await res.json().catch(() => ({}))) as { id?: string; detail?: string; duplicate_of_receipt?: string | null };
-        if (!res.ok || !up.id) throw new Error(up.detail ?? `Fehler ${res.status}`);
+        const uploadFile = blob === file ? file : new File([blob], file.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" });
+        const up = await upload<{ id?: string; duplicate_of_receipt?: string | null }>("/api/receipt-files", uploadFile);
+        if (!up.id) throw new Error("Upload fehlgeschlagen");
         if (up.duplicate_of_receipt) { update(key, { state: "error", message: "Dieser Beleg wurde bereits erfasst." }); continue; }
         update(key, { state: "read" });
         const r = await api<{ draft: boolean; notes: string[]; receipt: Capture["receipt"] | null }>("POST", `/api/receipt-files/${up.id}/capture`);

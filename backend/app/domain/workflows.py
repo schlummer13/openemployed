@@ -110,7 +110,13 @@ def condition(left: Any, op: str, right: Any) -> bool:
     if op == "not_empty":
         return left not in (None, "", [], {})
     if op in ("contains", "not_contains"):
-        hit = str(right).lower() in (str(left).lower() if not isinstance(left, list) else [str(x).lower() for x in left])
+        needle = str(right if right is not None else "").lower()
+        if left is None:
+            hit = False
+        elif isinstance(left, list):
+            hit = needle in [str(x).lower() for x in left]
+        else:
+            hit = needle in str(left).lower()
         return hit if op == "contains" else not hit
     a, b = _num(left), _num(right)
     if a is not None and b is not None:

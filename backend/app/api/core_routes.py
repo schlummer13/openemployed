@@ -335,7 +335,7 @@ async def send_invoice(request: Request, invoice_id: UUID, user: CurrentUser) ->
 
 @router.get("/invoices/{invoice_id}/deliveries", tags=["rechnungen"])
 async def invoice_deliveries(request: Request, invoice_id: UUID, _u: CurrentUser) -> list[dict[str, Any]]:
-    return await run(request, lambda conn: docs.list_deliveries(conn, invoice_id))
+    return await run(request, lambda conn: docs.list_deliveries(conn, tenant(), invoice_id))
 
 
 # ───────────────────────── Logo ─────────────────────────

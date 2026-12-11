@@ -23,12 +23,23 @@ if [ ! -f .env ]; then
       -e 's/^SMTP_HOST=.*/SMTP_HOST=mailpit/' -e 's/^SMTP_PORT=.*/SMTP_PORT=1025/' .env && rm -f .env.bak
   else
     printf "Adresse der App (z. B. https://app.firma.de): "; read -r ORIGIN
-    sed -i.bak -e "s|^APP_ORIGIN=.*|APP_ORIGIN=${ORIGIN}|" -e "s|^APP_ENV=.*|APP_ENV=production|" .env && rm -f .env.bak
+    BASE_HOST=$(printf '%s' "$ORIGIN" | sed -e 's|^https\?://||' -e 's|^app\.||' -e 's|/$||')
+    PORTAL_DEF="https://portal.${BASE_HOST}"
+    SIGN_DEF="https://sign.${BASE_HOST}"
+    printf "Adresse Kundenportal [%s]: " "$PORTAL_DEF"; read -r PORTAL_IN
+    printf "Adresse Documenso [%s]: " "$SIGN_DEF"; read -r SIGN_IN
+    PORTAL_URL="${PORTAL_IN:-$PORTAL_DEF}"
+    SIGN_URL="${SIGN_IN:-$SIGN_DEF}"
+    sed -i.bak \
+      -e "s|^APP_ORIGIN=.*|APP_ORIGIN=${ORIGIN}|" \
+      -e "s|^PORTAL_ORIGIN=.*|PORTAL_ORIGIN=${PORTAL_URL}|" \
+      -e "s|^DOCUMENSO_PUBLIC_URL=.*|DOCUMENSO_PUBLIC_URL=${SIGN_URL}|" \
+      -e "s|^APP_ENV=.*|APP_ENV=production|" .env && rm -f .env.bak
   fi
 fi
-mkdir -p secrets backups
+mkdir -p secrets backups exports
 set -a; . ./.env; set +a
-[ -f secrets/documenso-cert.p12 ] || ./infra/documenso/generate-cert.sh || true
+[ -f infra/documenso/cert.p12 ] || ./infra/documenso/generate-cert.sh
 
 echo "→ Baue und starte die Dienste (beim ersten Mal einige Minuten)"
 if [ "$MODE" = "--lokal" ]; then docker compose --profile lokal up -d --build --remove-orphans

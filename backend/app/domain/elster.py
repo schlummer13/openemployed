@@ -64,9 +64,11 @@ def zeitraum(spec: str) -> tuple[str, str]:
 
 def _amount(kz: str, value: Decimal) -> str:
     """Bemessungsgrundlagen ganze Euro (abgerundet), Steuerbeträge mit Cent."""
+    from decimal import ROUND_HALF_UP
+
     if kz in ("81", "86", "89", "46", "84", "41", "43", "21", "45"):
         return str(value.to_integral_value(rounding=ROUND_DOWN))
-    return f"{value.quantize(Decimal('0.01')):.2f}"
+    return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):.2f}"
 
 
 def ustva_xml(*, spec: str, lines: list[dict[str, object]], tax_number: str, state: str, company: dict[str, str],
@@ -77,7 +79,7 @@ def ustva_xml(*, spec: str, lines: list[dict[str, object]], tax_number: str, sta
     kz_xml = []
     for ln in lines:
         kz = str(ln["kz"])
-        if kz in ("41", "21", "45", "81", "86", "89", "46", "84") and ln.get("base") is not None:
+        if kz in ("41", "43", "21", "45", "81", "86", "89", "46", "84") and ln.get("base") is not None:
             kz_xml.append(f"<Kz{kz}>{_amount(kz, Decimal(str(ln['base'])))}</Kz{kz}>")
         elif kz in ("47", "85", "66", "61", "62", "67", "39", "83") and ln.get("tax") is not None:
             kz_xml.append(f"<Kz{kz}>{_amount(kz, Decimal(str(ln['tax'])))}</Kz{kz}>")

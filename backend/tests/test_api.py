@@ -20,7 +20,7 @@ def test_business_endpoints_require_login(client: TestClient) -> None:
 
 def test_tax_cases_only_active_outgoing(auth_client: TestClient) -> None:
     codes = [x["code"] for x in auth_client.get("/api/tax-cases", params={"direction": "out"}).json()]
-    assert codes == ["OUT_DE_19", "OUT_DE_7", "OUT_EU_B2B_SERVICE", "OUT_EU_B2B_GOODS", "OUT_DRITTLAND_SERVICE"]
+    assert codes == ["OUT_DE_19", "OUT_DE_7", "OUT_KLEINUNTERNEHMER", "OUT_EU_B2B_SERVICE", "OUT_EU_B2B_GOODS", "OUT_DRITTLAND_SERVICE"]
 
 
 def test_calculate_returns_decimal_strings(auth_client: TestClient) -> None:

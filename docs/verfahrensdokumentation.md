@@ -15,7 +15,7 @@
 | Kontenrahmen | SKR03 oder SKR04 (einmalig festgelegt, danach gesperrt) |
 | Software | OpenEmployed (Eigenentwicklung): Rechnungsstellung, Belegerfassung, Buchungsjournal, Festschreibung, DATEV-Übergabe |
 | Steuerberater | erhält monatlich den DATEV-Export (EXTF) und erstellt Jahresabschluss und Steuererklärungen |
-| Betrieb | eigener Server (Netcup), Docker; Zugriff nur über Google-Workspace-Konten der Geschäftsführer (keine Rollen, alle gleichberechtigt) |
+| Betrieb | eigener Server (Netcup), Docker; rollenbasierte Anmeldung (Google/Microsoft/OIDC oder E-Mail/Passwort mit TOTP-2FA) |
 
 ## 2. Anwenderdokumentation (Abläufe)
 
@@ -47,7 +47,7 @@
 6. Korrektur ausschließlich per Stornobuchung (Gegenbuchung, Originalbeleg bleibt sichtbar).
 
 ### 2.3 Zahlungen
-Zahlungseingänge werden manuell, per Kontoauszug (CAMT.053, MT940, CSV) oder Onlinebanking (FinTS/HBCI) erfasst. Automatische
+Zahlungseingänge werden manuell, per Kontoauszug (CAMT.053, MT940, CSV inkl. N26), per Onlinebanking (FinTS/HBCI) oder per Open Banking / PSD2 (Enable Banking, GoCardless, Wise API) erfasst. Automatische
 Zuordnung nur bei eindeutiger Rechnungsnummer **und** exaktem Betrag; sonst Vorschlag mit Bestätigung. Teilzahlungen
 werden nach § 367 BGB verrechnet. Zahlungen werden nicht gelöscht, sondern storniert.
 

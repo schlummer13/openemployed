@@ -4,6 +4,7 @@ import { DocumensoPanel } from "@/components/DocumensoPanel";
 import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "@/components/Feedback";
 import { Alert, Badge, Button, Card, CardHeader, Empty, Field, Input, PageHeader, PageSkeleton, Select, Table, Tabs } from "@/components/ui";
+import { todayBerlin } from "@/lib/dates";
 import { api, formatDate, HttpError } from "@/lib/http";
 
 interface F { key: string; group: string; label: string; kind: "text" | "secret" | "bool" | "int" | "select"; options: string[]; hint: string; value: unknown; source: "app" | "env" }
@@ -12,7 +13,10 @@ interface Hook { id: string; url: string; description: string | null; events: st
 interface Delivery { id: string; endpoint_id: string; event: string; status: string; attempts: number; response_code: number | null; last_error: string | null; created_at: string }
 interface Sys { version: string; env: string; update_command: string; restore_command: string; backups: { available: boolean; files: { kind: string; name: string; size: number; created: string; verified: boolean }[]; last_success: string | null; last_failure: string | null; requested: boolean } }
 
-const GROUPS: Record<string, string> = { mail: "E-Mail", login: "Anmeldung", tax: "Steuern", einvoice: "E-Rechnung (Peppol)", signature: "Qualifizierte Signatur", ai: "KI" };
+const GROUPS: Record<string, string> = {
+  mail: "E-Mail", login: "Anmeldung", tax: "Steuern", einvoice: "E-Rechnung (Peppol)",
+  signature: "Qualifizierte Signatur", ai: "KI", bank: "Banking & PSD2", payroll: "Lohn & SV-Werte",
+};
 const mb = (b: number) => `${(b / 1024 / 1024).toFixed(1)} MB`;
 
 export default function SystemPage() {
@@ -212,7 +216,7 @@ function Currencies() {
       <div className="mt-4 flex flex-wrap items-end gap-2">
         <Field label="Währung" className="w-28"><Select value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })}>{data.currencies.filter((c) => c !== "EUR").map((c) => <option key={c}>{c}</option>)}</Select></Field>
         <Field label="Kurs heute (je 1 EUR)" className="w-44"><Input inputMode="decimal" value={form.rate} onChange={(e) => setForm({ ...form, rate: e.target.value })} /></Field>
-        <Button disabled={!form.rate} onClick={async () => { try { await api("PUT", `/api/currencies/${form.currency}`, { rate_date: new Date().toISOString().slice(0, 10), rate: form.rate.replace(",", ".") }); toast("Kurs gespeichert."); setForm({ ...form, rate: "" }); load(); } catch (e) { toast(e instanceof HttpError ? e.message : "Fehlgeschlagen", "error"); } }}>Manuell eintragen</Button>
+        <Button disabled={!form.rate} onClick={async () => { try { await api("PUT", `/api/currencies/${form.currency}`, { rate_date: todayBerlin(), rate: form.rate.replace(",", ".") }); toast("Kurs gespeichert."); setForm({ ...form, rate: "" }); load(); } catch (e) { toast(e instanceof HttpError ? e.message : "Fehlgeschlagen", "error"); } }}>Manuell eintragen</Button>
       </div>
     </Card>
   );

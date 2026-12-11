@@ -349,15 +349,25 @@ async def change_password(request: Request, data: PasswordChangeIn, user: Curren
     from app.api.core_routes import run, tenant
     from app.services import users
 
-    await run(request, lambda conn: users.change_password(conn, user.id, data.current, data.new, user.email, tenant()))
+    cur_token = request.cookies.get(get_settings().session_cookie_name)
+    await run(request, lambda conn: users.change_password(conn, user.id, data.current, data.new, user.email, tenant(), cur_token))
+
+
+class TotpStartIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    current_password: str | None = Field(default=None, max_length=200)
+    current_totp: str | None = Field(default=None, max_length=10)
 
 
 @router.post("/totp/start")
-async def totp_start(request: Request, user: CurrentUser) -> Any:
+async def totp_start(request: Request, user: CurrentUser, data: TotpStartIn | None = None) -> Any:
     from app.api.core_routes import run
     from app.services import users
 
-    return await run(request, lambda conn: users.start_totp(conn, user.id, user.email, "OpenEmployed"))
+    pw = data.current_password if data else None
+    code = data.current_totp if data else None
+    return await run(request, lambda conn: users.start_totp(conn, user.id, user.email, "OpenEmployed",
+                                                            current_password=pw, current_totp=code))
 
 
 class TotpIn(BaseModel):

@@ -6,7 +6,6 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.api.core_routes import run, tenant
@@ -18,12 +17,6 @@ from app.services.ledger_client import LedgerClient, LedgerError, to_ledger_payl
 from app.services.periods import month_of
 
 router = APIRouter(prefix="/api/tax", tags=["steuern"])
-
-
-async def _is_ug(conn: AsyncConnection) -> bool:
-    form = await conn.scalar(text("SELECT legal_form FROM company_profiles WHERE tenant_id = :t ORDER BY valid_from DESC LIMIT 1"),
-                             {"t": tenant()})
-    return bool(form != "GmbH")
 
 
 def _money(data: Any) -> Any:
@@ -38,8 +31,7 @@ async def overview(request: Request, year: int, _u: CurrentUser) -> Any:
     s = get_settings()
 
     async def op(conn: AsyncConnection) -> dict[str, Any]:
-        return await tax_report.year_overview(conn, tenant(), year, trade_tax_multiplier=s.trade_tax_multiplier,
-                                              is_ug=await _is_ug(conn))
+        return await tax_report.year_overview(conn, tenant(), year, trade_tax_multiplier=s.trade_tax_multiplier)
     return _money(await run(request, op))
 
 
@@ -106,16 +98,26 @@ async def tax_calendar(request: Request, year: int, _u: CurrentUser) -> Any:
     from app.services import reports
 
     async def fn(conn: Any) -> Any:
-        return (await tax_report.active_months(conn, tenant()), await reports.vat_extension(conn, tenant()),
-                await reports.prepayments(conn, tenant(), year))
-    active, extension, prepay = await run(request, fn)
-    deadlines = tax_report.calendar(year, filing=s.vat_filing, extension=extension, locked=locked, active=active, today=today_berlin())
+        return (
+            await tax_report.active_months(conn, tenant()),
+            await reports.vat_extension(conn, tenant()),
+            await reports.prepayments(conn, tenant(), year),
+            await tax_report.company_tax_settings(conn, tenant()),
+        )
+    active, extension, prepay, cfg = await run(request, fn)
+    deadlines = tax_report.calendar(
+        year, filing=s.vat_filing, extension=extension, locked=locked, active=active, today=today_berlin(),
+        legal_form=cfg["legal_form"], small_business=cfg["small_business"],
+    )
     # Beträge aus erfassten Vorauszahlungsbescheiden an die Termine hängen
     for d in deadlines:
         kind = str(d["kind"])
         match = next((p for p in prepay if p["due_date"] == d["due"] and (
-            {"kst": "kst", "gewst": "gewst", "svz": "ust_svz"}.get(kind) == p["tax"])), None)
+            {"kst": "kst", "est": "est", "gewst": "gewst", "svz": "ust_svz"}.get(kind) == p["tax"])), None)
         if match:
             d["amount"] = str(match["amount"] + match["soli"])
             d["paid_on"] = match["paid_on"].isoformat() if match["paid_on"] else None
-    return jsonable_encoder({"filing": s.vat_filing, "extension": extension, "deadlines": deadlines})
+    return jsonable_encoder({
+        "filing": s.vat_filing, "extension": extension, "legal_form": cfg["legal_form"],
+        "small_business": cfg["small_business"], "deadlines": deadlines,
+    })

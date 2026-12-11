@@ -49,13 +49,20 @@ class SkribbleProvider:
         self.user, self.key = user, key
 
     async def _token(self, c: httpx.AsyncClient) -> str:
+        from app.services.masterdata import ConflictError
+        from app.services.webhooks import check_target
+
+        try:
+            await check_target(f"{self.base}/access/login")
+        except ConflictError as exc:
+            raise QesError(str(exc)) from exc
         r = await c.post(f"{self.base}/access/login", json={"username": self.user, "api-key": self.key})
         if r.status_code >= 300:
             raise QesError(f"Skribble-Anmeldung fehlgeschlagen ({r.status_code})")
         return r.text.strip().strip('"')
 
     async def create(self, *, title: str, message: str, pdf: bytes, signers: list[str]) -> QesRequest:
-        async with httpx.AsyncClient(timeout=60) as c:
+        async with httpx.AsyncClient(timeout=60, follow_redirects=False) as c:
             token = await self._token(c)
             r = await c.post(f"{self.base}/signature-requests", headers={"Authorization": f"Bearer {token}"}, json={
                 "title": title[:255], "message": message[:1000], "content": base64.b64encode(pdf).decode(),

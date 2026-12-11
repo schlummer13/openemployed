@@ -43,5 +43,7 @@ export function convertPrice(price: string, ratePercent: number, from: "net" | "
 }
 
 export function rateOf(taxCase: string): number {
-  return taxCase === "OUT_DE_7" ? 7 : 19;
+  if (taxCase === "OUT_DE_7" || taxCase === "IN_DE_7") return 7;
+  if (taxCase === "OUT_DE_19" || taxCase === "IN_DE_19" || taxCase === "IN_BEWIRTUNG" || taxCase === "IN_EINFUHR") return 19;
+  return 0;
 }

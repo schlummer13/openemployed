@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import datetime as dt
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.core_routes import run, tenant
 from app.api.encoding import money_json
 from app.auth.deps import CurrentUser
-from app.domain.payroll import MIDIJOB_UPPER_2026, MINIJOB_LIMIT_2026, MINIMUM_WAGE_2026
+from app.core.config import get_settings
+from app.domain.lohnsteuer import available_years as pap_available_years
 from app.services import payroll as svc
+from app.services import sv_parameters as svp
 from app.services.invoices import today_berlin
 
 router = APIRouter(prefix="/api/payroll", tags=["payroll"])
@@ -81,6 +83,7 @@ class EmployeeIn(BaseModel):
     car_distance_km: Decimal | None = Field(default=None, ge=0, le=500)
     car_kind: Literal["combustion", "hybrid", "electric"] | None = None
     car_copayment: Decimal = Field(default=Decimal(0), ge=0, le=10_000)
+    branch_id: UUID | None = None
 
     @field_validator("work_days")
     @classmethod
@@ -115,8 +118,11 @@ class EmployeeIn(BaseModel):
 @router.get("/employees")
 async def employees(request: Request, _u: CurrentUser, archived: bool = False) -> Any:
     async def fn(conn: Any) -> Any:
+        p = await svp.get_for_year(conn, today_berlin().year)
         return {"employees": await svc.list_employees(conn, tenant(), archived=archived),
-                "limits": {"minijob": MINIJOB_LIMIT_2026, "midijob": MIDIJOB_UPPER_2026, "minimum_wage": MINIMUM_WAGE_2026}}
+                "limits": {"minijob": p.minijob_limit, "midijob": p.midijob_upper, "minimum_wage": p.minimum_wage,
+                           "year": p.year, "bbg_rv_month": p.bbg_rv_month, "bbg_kv_month": p.bbg_kv_month,
+                           "kv_additional_rate": p.kv_additional_rate}}
     return money_json(await run(request, fn))
 
 
@@ -216,7 +222,9 @@ async def payslip_pdf(request: Request, payslip_id: UUID, _u: CurrentUser) -> Re
         slip = await svc.get_payslip(conn, tenant(), payslip_id)
         return slip, await svc.payslip_pdf(conn, tenant(), slip)
     slip, pdf = await run(request, fn)
-    name = f"Entgeltabrechnung_{slip['period']}_{slip['name'].replace(' ', '_')}.pdf"
+    from app.api.encoding import safe_filename
+
+    name = safe_filename(f"Entgeltabrechnung_{slip['period']}_{slip['name'].replace(' ', '_')}.pdf")
     return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"',
                                                                  "Cache-Control": "no-store"})
 
@@ -252,3 +260,98 @@ class PinIn(BaseModel):
 @router.post("/runs/{period}/lsta/send")
 async def lsta_send(request: Request, period: str, data: PinIn, user: CurrentUser) -> Any:
     return await run(request, lambda conn: svc.lsta_send(conn, tenant(), period, data.pin, user.email))
+
+
+# ───────────────────────── Sozialversicherungswerte & Krankenkassen ─────────────────────────
+
+
+class SvSyncIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    url: str | None = Field(default=None, max_length=500)
+
+
+class SvYearIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bbg_rv_month: Decimal
+    bbg_kv_month: Decimal
+    rv_rate: Decimal
+    av_rate: Decimal
+    kv_rate: Decimal
+    kv_additional_rate: Decimal
+    pv_rate: Decimal
+    pv_childless_surcharge: Decimal = Decimal("0.600")
+    pv_child_reduction: Decimal = Decimal("0.250")
+    pv_saxony_extra_employee: Decimal = Decimal("0.500")
+    u1_rate: Decimal = Decimal("0.000")
+    u2_rate: Decimal = Decimal("0.220")
+    insolvency_levy: Decimal = Decimal("0.150")
+    minijob_limit: Decimal
+    midijob_upper: Decimal = Decimal("2000.00")
+    midijob_factor: Decimal | None = None
+    minimum_wage: Decimal
+    basic_allowance: Decimal
+    solz_threshold_single: Decimal = Decimal("20350.00")
+
+
+@router.get("/sv-parameters")
+async def get_sv_parameters(request: Request, _u: CurrentUser) -> Any:
+    today = today_berlin()
+
+    async def fn(conn: Any) -> Any:
+        return {
+            "years": await svp.list_all(conn),
+            "current_year": today.year,
+            "upcoming": await svp.upcoming_year_status(conn, today),
+            "sv_values_url": get_settings().sv_values_url,
+            "pap_years": pap_available_years(),
+            "insurers_count": len(await svp.list_insurers(conn)),
+        }
+    return money_json(await run(request, fn))
+
+
+@router.post("/sv-parameters/sync")
+async def sync_sv_parameters(request: Request, user: CurrentUser, data: SvSyncIn | None = None) -> Any:
+    if not user.can("admin", "write"):
+        raise HTTPException(status_code=403, detail="Nur die Geschäftsführung (Admin) darf globale SV-Werte aktualisieren")
+    url = data.url if data and data.url else None
+    try:
+        res = await svp.sync_from_sources_detached(
+            request.app.state.engine, actor=user.email, tenant_id=tenant(), custom_url=url,
+        )
+    except svp.SvParameterError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return money_json(res)
+
+
+@router.post("/sv-parameters/upload-xml")
+async def upload_sv_xml(request: Request, user: CurrentUser, file: Annotated[UploadFile, File()]) -> Any:
+    if not user.can("admin", "write"):
+        raise HTTPException(status_code=403, detail="Nur die Geschäftsführung (Admin) darf globale SV-Werte importieren")
+    content = await file.read(svp.MAX_FEED_BYTES + 1)
+    if len(content) > svp.MAX_FEED_BYTES:
+        raise HTTPException(status_code=413, detail="Datei zu groß (max. 10 MB)")
+
+    async def fn(conn: Any) -> Any:
+        try:
+            return await svp.import_bytes(conn, content, actor=user.email, tenant_id=tenant(), source="upload")
+        except svp.SvParameterError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return money_json(await run(request, fn))
+
+
+@router.put("/sv-parameters/{year}")
+async def update_sv_year(request: Request, year: int, data: SvYearIn, user: CurrentUser) -> Any:
+    if not user.can("admin", "write"):
+        raise HTTPException(status_code=403, detail="Nur die Geschäftsführung (Admin) darf globale SV-Werte bearbeiten")
+
+    async def fn(conn: Any) -> Any:
+        try:
+            return await svp.save_year(conn, year, data.model_dump(), actor=user.email, tenant_id=tenant(), source="manual")
+        except svp.SvParameterError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return money_json(await run(request, fn))
+
+
+@router.get("/insurers")
+async def list_insurers(request: Request, _u: CurrentUser, q: str | None = None) -> Any:
+    return money_json({"insurers": await run(request, lambda conn: svp.list_insurers(conn, q))})

@@ -2,31 +2,41 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useUser } from "./AuthGate";
 import { Icon } from "./Icon";
-import { NAV_GROUPS } from "./Nav";
+import { canSeeNav, NAV_GROUPS } from "./Nav";
 
-const ACTIONS = [
-  { label: "Neue Rechnung", href: "/rechnungen/neu", group: "Aktionen" },
-  { label: "Neues Angebot", href: "/angebote/neu", group: "Aktionen" },
-  { label: "Beleg fotografieren", href: "/erfassen", group: "Aktionen" },
-  { label: "Zeit erfassen", href: "/zeiten", group: "Aktionen" },
-  { label: "Reise abrechnen", href: "/reisekosten", group: "Aktionen" },
-  { label: "Lohnabrechnung erstellen", href: "/mitarbeiter?tab=lohn", group: "Aktionen" },
-  { label: "Mitarbeiter anlegen", href: "/mitarbeiter?neu=1", group: "Aktionen" },
-  { label: "Kontoauszug importieren", href: "/buchhaltung", group: "Aktionen" },
+const ACTIONS: { label: string; href: string; group: string; area?: string; write?: boolean }[] = [
+  { label: "Neue Rechnung", href: "/rechnungen/neu", group: "Aktionen", area: "invoices", write: true },
+  { label: "Neues Angebot", href: "/angebote/neu", group: "Aktionen", area: "sales", write: true },
+  { label: "Terminkalender öffnen", href: "/kalender", group: "Aktionen", area: "sales" },
+  { label: "Beleg fotografieren", href: "/erfassen", group: "Aktionen", area: "receipts", write: true },
+  { label: "Zeit erfassen", href: "/zeiten", group: "Aktionen", area: "projects" },
+  { label: "Reise abrechnen", href: "/reisekosten", group: "Aktionen", area: "projects" },
+  { label: "Lohnabrechnung erstellen", href: "/mitarbeiter?tab=lohn", group: "Aktionen", area: "payroll", write: true },
+  { label: "Mitarbeiter anlegen", href: "/mitarbeiter?neu=1", group: "Aktionen", area: "payroll", write: true },
+  { label: "SV-Werte aktualisieren", href: "/mitarbeiter?tab=sv", group: "Aktionen", area: "payroll" },
+  { label: "Kontoauszug / Bank verbinden", href: "/buchhaltung?tab=bank", group: "Aktionen", area: "accounting" },
+  { label: "Niederlassungen analysieren", href: "/niederlassungen", group: "Aktionen", area: "reports" },
 ];
 
 /** Schnellnavigation (⌘K / Strg+K): Seiten und häufige Aktionen per Tastatur. */
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
+  const me = useUser();
+  const perms = me?.permissions ?? {};
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const items = useMemo(() => {
-    const all = [...NAV_GROUPS.flatMap((g) => g.items.map((i) => ({ label: i.label, href: i.href, group: g.title ?? "Start" }))), ...ACTIONS];
+    const navItems = NAV_GROUPS.flatMap((g) =>
+      g.items.filter((i) => canSeeNav(i, perms)).map((i) => ({ label: i.label, href: i.href, group: g.title ?? "Start" })),
+    );
+    const actItems = ACTIONS.filter((a) => canSeeNav(a, perms));
+    const all = [...navItems, ...actItems];
     const needle = q.trim().toLowerCase();
     return needle ? all.filter((i) => i.label.toLowerCase().includes(needle) || i.group.toLowerCase().includes(needle)) : all;
-  }, [q]);
+  }, [q, perms]);
 
   useEffect(() => {
     if (open) { setQ(""); setIdx(0); input.current?.focus(); }
@@ -51,18 +61,17 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             }} />
           <kbd className="rounded-md border border-slate-200 px-1.5 py-0.5 text-[11px] text-slate-400 dark:border-slate-700">Esc</kbd>
         </div>
-        <ul className="max-h-[50vh] overflow-y-auto p-1.5" role="listbox">
-          {items.length === 0 && <li className="px-3 py-6 text-center text-sm text-slate-500">Nichts gefunden.</li>}
+        <div className="max-h-[50vh] overflow-y-auto p-1.5" role="listbox">
+          {items.length === 0 && <div className="px-3 py-6 text-center text-sm text-slate-500">Nichts gefunden.</div>}
           {items.map((it, i) => (
-            <li key={`${it.group}-${it.href}-${it.label}`} role="option" aria-selected={i === idx}>
-              <button type="button" onMouseEnter={() => setIdx(i)} onClick={() => go(it.href)}
-                className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm ${i === idx ? "bg-brand-50 text-brand-800 dark:bg-brand-500/15 dark:text-brand-100" : "text-slate-700 dark:text-slate-300"}`}>
-                <span className="truncate">{it.label}</span>
-                <span className="shrink-0 text-xs text-slate-400">{it.group}</span>
-              </button>
-            </li>
+            <button key={`${it.group}-${it.href}-${it.label}`} type="button" role="option" aria-selected={i === idx}
+              onMouseEnter={() => setIdx(i)} onClick={() => go(it.href)}
+              className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm ${i === idx ? "bg-brand-50 text-brand-800 dark:bg-brand-500/15 dark:text-brand-100" : "text-slate-700 dark:text-slate-300"}`}>
+              <span className="truncate">{it.label}</span>
+              <span className="shrink-0 text-xs text-slate-400">{it.group}</span>
+            </button>
           ))}
-        </ul>
+        </div>
       </div>
     </div>
   );

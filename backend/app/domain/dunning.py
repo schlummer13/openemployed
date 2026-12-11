@@ -135,7 +135,7 @@ def claim_state(*, principal: Decimal, default_from: dt.date | None, as_of: dt.d
                 costs_open -= take
             elif bucket == "interest":
                 take = min(rest, q(interest_open)) if interest_open > 0 else D(0)
-                interest_open -= take
+                interest_open = max(D(0), interest_open - take)
             else:
                 take = min(rest, principal_open)
                 principal_open -= take

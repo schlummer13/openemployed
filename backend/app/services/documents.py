@@ -228,11 +228,11 @@ async def send_invoice(
     return dict(row)
 
 
-async def list_deliveries(conn: AsyncConnection, invoice_id: UUID) -> list[dict[str, Any]]:
+async def list_deliveries(conn: AsyncConnection, tenant_id: UUID, invoice_id: UUID) -> list[dict[str, Any]]:
     result = await conn.execute(
-        text("SELECT id, recipient, message_id, sent_at, sent_by FROM invoice_deliveries "
-             "WHERE invoice_id = :id ORDER BY sent_at"),
-        {"id": invoice_id},
+        text("SELECT d.id, d.recipient, d.message_id, d.sent_at, d.sent_by FROM invoice_deliveries d "
+             "JOIN invoices i ON i.id = d.invoice_id WHERE i.tenant_id = :t AND d.invoice_id = :id ORDER BY d.sent_at"),
+        {"t": tenant_id, "id": invoice_id},
     )
     return [dict(r) for r in result.mappings()]
 
@@ -243,16 +243,23 @@ async def send_peppol(conn: AsyncConnection, *, tenant_id: UUID, invoice_id: UUI
     import httpx
 
     from app.core.config import get_settings
+    from app.services.masterdata import ConflictError
+    from app.services.webhooks import check_target
 
     s = get_settings()
     receiver = snapshot["buyer"].get("peppol_id")
     if not s.peppol_ap_url or not s.peppol_ap_token.get_secret_value():
         raise ValueError("Peppol-Access-Point ist nicht eingerichtet (System & Integrationen → E-Rechnung)")
+    if client is None:
+        try:
+            await check_target(s.peppol_ap_url)
+        except ConflictError as exc:
+            raise ValueError(str(exc)) from exc
     if not receiver:
         raise ValueError("Peppol-ID des Kunden fehlt (z. B. 0204:991-12345-67 für eine Leitweg-ID)")
     xml = documents.xrechnung or documents.xml
     own = client is None
-    http = client or httpx.AsyncClient(timeout=30)
+    http = client or httpx.AsyncClient(timeout=30, follow_redirects=False)
     try:
         r = await http.post(s.peppol_ap_url, content=xml, headers={
             "Authorization": f"Bearer {s.peppol_ap_token.get_secret_value()}", "Content-Type": "application/xml",

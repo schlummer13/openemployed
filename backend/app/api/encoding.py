@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
 from fastapi.encoders import jsonable_encoder
+
+
+def safe_filename(name: str, fallback: str = "dokument.pdf") -> str:
+    """Bereinigt Dateinamen für Content-Disposition-Header (keine Anführungszeichen, Steuerzeichen oder Pfadtrenner)."""
+    cleaned = re.sub(r'[\r\n"\\/;\x00-\x1f\x7f]+', "_", (name or "").strip()).strip(" ._")
+    return cleaned[:180] or fallback
 
 
 def _exact(value: Any) -> Any:

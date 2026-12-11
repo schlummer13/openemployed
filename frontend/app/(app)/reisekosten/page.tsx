@@ -15,7 +15,8 @@ interface Trip {
 type Form = Omit<Trip, "id" | "number" | "person_name" | "person_color" | "meals_amount" | "km_amount" | "total" | "status" | "paid_on"> & { id: string | null };
 interface Preview { days: number; gross_meals: string; cuts: string; meals_amount: string; km_amount: string; total: string }
 
-const today = () => new Date().toISOString().slice(0, 10);
+import { todayBerlin } from "@/lib/dates";
+const today = () => todayBerlin();
 
 export default function TravelPage() {
   const [year, setYear] = useState(new Date().getFullYear());
@@ -28,7 +29,7 @@ export default function TravelPage() {
   const { toast, confirm, prompt } = useFeedback();
   const load = useCallback(() => { void api<{ trips: Trip[] }>("GET", `/api/travel?year=${year}`).then((r) => setTrips(r.trips)); }, [year]);
   useEffect(load, [load]);
-  useEffect(() => { void api<{ shareholders: Person[] }>("GET", "/api/team").then((t) => setPeople(t.shareholders)); }, []);
+  useEffect(() => { void api<{ shareholders: Person[] }>("GET", "/api/team/directory").then((t) => setPeople(t.shareholders)).catch(() => undefined); }, []);
 
   const body = (f: Form) => ({ shareholder_id: f.shareholder_id, purpose: f.purpose, destination: f.destination, start_date: f.start_date, start_time: f.start_time.slice(0, 5),
     end_date: f.end_date, end_time: f.end_time.slice(0, 5), km: toApiDecimal(f.km || "0"), breakfasts: Number(f.breakfasts) || 0, lunches: Number(f.lunches) || 0,

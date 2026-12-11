@@ -11,7 +11,7 @@ import pytest
 from app.domain.sepa import NS_001, NS_008, Debit, Party, SepaError, Transfer, creditor_id_ok, pain001, pain008, sepa_text
 
 ME = Party("Beispiel UG (haftungsbeschränkt)", "DE89 3704 0044 0532 0130 00", "COBADEFFXXX")
-NOW = dt.datetime(2026, 11, 15, 10, 0, 0)
+NOW = dt.datetime(2026, 11, 15, 10, 0, 0, tzinfo=dt.UTC)
 
 
 def test_pain001_structure_and_sums() -> None:

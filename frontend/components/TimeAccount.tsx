@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useFeedback } from "@/components/Feedback";
 import { hm } from "@/components/TimeClock";
 import { Alert, Badge, Button, Card, CardHeader, Drawer, Empty, Field, Input, Select, Skeleton, Table } from "@/components/ui";
+import { todayBerlin } from "@/lib/dates";
 import { HttpError } from "@/lib/http";
 
 type Fetcher = <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
@@ -34,7 +35,7 @@ export function TimeAccount({ path, fetcher, manage = false, employeeId }: { pat
 
   if (error) return <Alert kind="info">{error}</Alert>;
   if (!acc) return <Skeleton className="h-64" />;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayBerlin();
   const save = (e: FormEvent) => {
     e.preventDefault();
     if (!form || !employeeId) return;

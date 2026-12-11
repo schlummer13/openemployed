@@ -81,8 +81,16 @@ async def save_draft(conn: AsyncConnection, tenant_id: UUID, data: dict[str, Any
         raise OfferValidationError("Kunde ist archiviert")
     if data["valid_until"] < today:
         raise OfferValidationError("„Gültig bis“ liegt in der Vergangenheit")
+    from app.services.masterdata import current_company_profile
+
+    profile = await current_company_profile(conn, tenant_id, today)
+    lines_in = (
+        [ln | {"tax_case": "OUT_KLEINUNTERNEHMER"} for ln in data["lines"]]
+        if profile and profile.get("small_business")
+        else data["lines"]
+    )
     mode = PriceMode.GROSS if customer["customer_type"] == "b2c" else PriceMode.NET
-    totals = _totals(data["lines"], mode)
+    totals = _totals(lines_in, mode)
     params = {"t": tenant_id, "c": data["customer_id"], "title": data["title"], "pm": mode.value, "vu": data["valid_until"],
               "intro": data.get("intro_text"), "closing": data.get("closing_text"), "net": totals.total_net,
               "tax": totals.total_tax, "gross": totals.total_gross, "actor": actor, "rev": revision_of}
@@ -100,7 +108,7 @@ async def save_draft(conn: AsyncConnection, tenant_id: UUID, data: dict[str, Any
             "closing_text = :closing, total_net = :net, total_tax = :tax, total_gross = :gross WHERE id = :id"),
             params | {"id": offer_id})
         await conn.execute(text("DELETE FROM offer_lines WHERE offer_id = :id"), {"id": offer_id})
-    for pos, ln in enumerate(data["lines"], start=1):
+    for pos, ln in enumerate(lines_in, start=1):
         await conn.execute(text(
             "INSERT INTO offer_lines (offer_id, position, product_id, description, quantity, unit_code, unit_price, tax_case, recurring) "
             "VALUES (:o, :p, :pid, :d, :q, :u, :pr, :t, :r)"),
@@ -235,9 +243,11 @@ async def email_offer(conn: AsyncConnection, mailer: Any, tenant_id: UUID, offer
     has_portal = await conn.scalar(text("SELECT 1 FROM portal_users WHERE tenant_id = :t AND customer_id = :c AND status = 'active' "
                                         "LIMIT 1"), {"t": tenant_id, "c": offer["customer_id"]})
     amount = offer["total_gross"] if offer["price_mode"] == "gross" else offer["total_net"]
+    small_biz = bool(profile and profile.get("small_business"))
+    suffix = " (ohne Umsatzsteuer gemäß § 19 UStG)" if small_biz else (" netto" if offer["price_mode"] == "net" else "")
     lines = ["Guten Tag" + ("" if offer["customer_type"] == "b2b" else f" {offer['customer_name']}") + ",", "",
              f"vielen Dank für Ihr Interesse. Anbei erhalten Sie unser Angebot {number} „{offer['title']}“ über "
-             f"{_euro(amount)}{' netto' if offer['price_mode'] == 'net' else ''}.",
+             f"{_euro(amount)}{suffix}.",
              f"Das Angebot ist gültig bis {_date(offer['valid_until'].isoformat())}."]
     if has_portal:
         lines += ["", f"Sie können das Angebot bequem im Kundenportal annehmen: {get_settings().portal_base}/portal"]

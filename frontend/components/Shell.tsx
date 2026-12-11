@@ -5,10 +5,11 @@ import { usePathname } from "next/navigation";
 import { CompanySwitcher } from "./CompanySwitcher";
 import { Logo, Wordmark } from "./Logo";
 import { useEffect, useState, type ReactNode } from "react";
+import { useUser } from "./AuthGate";
 import { CommandPalette } from "./CommandPalette";
 import { FeedbackProvider } from "./Feedback";
 import { Icon } from "./Icon";
-import { Nav, NAV_GROUPS } from "./Nav";
+import { matchNavHref, Nav, NAV_GROUPS } from "./Nav";
 import { UserMenu } from "./UserMenu";
 
 function Brand() {
@@ -38,17 +39,20 @@ export function Shell({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [palette, setPalette] = useState(false);
   const pathname = usePathname();
+  const me = useUser();
+  const canReceipts = (me?.permissions?.receipts ?? "none") !== "none";
   useEffect(() => { setOpen(false); }, [pathname]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((p) => !p); }
+      else if (e.key === "Escape") setOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
-  const group = NAV_GROUPS.find((g) => g.items.some((i) => isActive(i.href)));
-  const current = group?.items.find((i) => isActive(i.href));
+  const activeHref = matchNavHref(pathname);
+  const group = NAV_GROUPS.find((g) => g.items.some((i) => i.href === activeHref));
+  const current = group?.items.find((i) => i.href === activeHref);
 
   return (
     <FeedbackProvider>
@@ -83,7 +87,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <span className="truncate font-medium text-slate-900 dark:text-white">{current?.label ?? (pathname.startsWith("/erfassen") ? "Beleg erfassen" : "OpenEmployed")}</span>
           </nav>
           <div className="ml-auto flex items-center gap-2">
-            <Link href="/erfassen" aria-label="Beleg fotografieren" title="Beleg fotografieren" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"><Icon name="camera" /></Link>
+            {canReceipts && <Link href="/erfassen" aria-label="Beleg fotografieren" title="Beleg fotografieren" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"><Icon name="camera" /></Link>}
             <button type="button" aria-label="Suchen" onClick={() => setPalette(true)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 md:hidden dark:hover:bg-slate-800"><Icon name="search" /></button>
           </div>
         </header>

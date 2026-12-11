@@ -6,6 +6,7 @@ import { useUser } from "@/components/AuthGate";
 import { useFeedback } from "@/components/Feedback";
 import { hm } from "@/components/TimeClock";
 import { Alert, Badge, Button, Card, CardHeader, Drawer, Empty, Field, Input, PageHeader, PageSkeleton, Select, Table, Tabs } from "@/components/ui";
+import { currentMonthBerlin, todayBerlin } from "@/lib/dates";
 import { api, HttpError } from "@/lib/http";
 
 interface Row { id: string; name: string; state: string; work_days: number[]; remaining: string; total: string; absences: Absence[] }
@@ -19,7 +20,7 @@ interface ClockRow {
 }
 
 const WD = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
-const thisMonth = () => new Date().toISOString().slice(0, 7);
+const thisMonth = () => currentMonthBerlin();
 const shift = (m: string, n: number) => {
   const [y = 2000, mo = 1] = m.split("-").map(Number);
   const d = new Date(Date.UTC(y, mo - 1 + n, 1));
@@ -80,7 +81,7 @@ export default function TeamCalendarPage() {
 
   if (error) return <Alert>{error}</Alert>;
   if (!cal) return <PageSkeleton stats={0} rows={6} />;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayBerlin();
   const addEmp = add ? cal.employees.find((e) => e.id === add.employee_id) : null;
   const addHol = addEmp ? cal.holidays[addEmp.state] ?? {} : {};
 

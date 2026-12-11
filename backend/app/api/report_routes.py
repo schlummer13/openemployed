@@ -29,14 +29,14 @@ def _period(p: str) -> str:
 
 
 @router.get("/bwa/{period}")
-async def bwa(request: Request, period: str, _u: CurrentUser) -> Any:
+async def bwa(request: Request, period: str, _u: CurrentUser, branch_id: UUID | None = None) -> Any:
     from app.services.accounting import ensure_postings
 
     ledger = request.app.state.ledger
 
     async def fn(conn: Any) -> Any:
         await ensure_postings(conn, ledger, tenant())  # Regelbuchungen vollständig
-        return await svc.bwa(conn, tenant(), _period(period))
+        return await svc.bwa(conn, tenant(), _period(period), branch_id=branch_id)
     return money_json(await run(request, fn))
 
 
@@ -72,7 +72,7 @@ async def prepayments(request: Request, year: int, _u: CurrentUser) -> Any:
 
 class ScheduleIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    tax: str = Field(pattern=r"^(kst|gewst)$")
+    tax: str = Field(pattern=r"^(kst|est|gewst)$")
     year: int = Field(ge=2000, le=2100)
     quarterly: Decimal = Field(ge=0, le=Decimal("10000000"))
     soli: Decimal = Field(default=Decimal(0), ge=0)

@@ -123,7 +123,7 @@ def pain001(*, debtor: Party, transfers: list[Transfer], execution_date: dt.date
             + (f"<CdtrAgt>{_agent(p.bic)}</CdtrAgt>" if p.bic else "")
             + f"<Cdtr><Nm>{escape(p.name)}</Nm></Cdtr><CdtrAcct><Id><IBAN>{p.iban}</IBAN></Id></CdtrAcct>"
             f"<RmtInf><Ustrd>{escape(sepa_text(t.reference, 140))}</Ustrd></RmtInf></CdtTrfTxInf>")
-    mid = escape(_id(msg_id))
+    mid = escape(_id(msg_id)[:30])
     return (
         f'<?xml version="1.0" encoding="UTF-8"?><Document xmlns="{NS_001}"><CstmrCdtTrfInitn>'
         f"<GrpHdr><MsgId>{mid}</MsgId><CreDtTm>{created:%Y-%m-%dT%H:%M:%S}</CreDtTm><NbOfTxs>{len(items)}</NbOfTxs>"
@@ -140,6 +140,8 @@ def pain008(*, creditor: Party, creditor_id: str, debits: list[Debit], collectio
             scheme: str = "CORE", batch_booking: bool = True) -> str:
     if not debits:
         raise SepaError("Keine Lastschriften")
+    if scheme not in ("CORE", "B2B"):
+        raise SepaError("SEPA-Lastschriftverfahren muss CORE oder B2B sein")
     cid = creditor_id.replace(" ", "").upper()
     if not creditor_id_ok(cid):
         raise SepaError("Gläubiger-Identifikationsnummer ungültig")
@@ -147,7 +149,7 @@ def pain008(*, creditor: Party, creditor_id: str, debits: list[Debit], collectio
     groups: dict[str, list[str]] = {}
     sums: dict[str, Decimal] = {}
     for x in debits:
-        if x.amount <= 0:
+        if x.amount <= 0 or x.amount > Decimal("999999999.99"):
             raise SepaError(f"Betrag ungültig ({x.party.name})")
         if x.sequence not in ("FRST", "RCUR", "OOFF", "FNAL"):
             raise SepaError("Sequenztyp ungültig")
@@ -162,7 +164,7 @@ def pain008(*, creditor: Party, creditor_id: str, debits: list[Debit], collectio
             + f"<Dbtr><Nm>{escape(p.name)}</Nm></Dbtr><DbtrAcct><Id><IBAN>{p.iban}</IBAN></Id></DbtrAcct>"
             f"<RmtInf><Ustrd>{escape(sepa_text(x.reference, 140))}</Ustrd></RmtInf></DrctDbtTxInf>")
         sums[x.sequence] = sums.get(x.sequence, Decimal(0)) + x.amount
-    mid = escape(_id(msg_id))
+    mid = escape(_id(msg_id)[:30])
     blocks = []
     for i, (seq, txs) in enumerate(sorted(groups.items()), start=1):
         blocks.append(

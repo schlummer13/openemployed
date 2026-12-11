@@ -18,16 +18,20 @@ async def _api_key_user(request: Request, key: str) -> User | None:
 
 
 async def _apply_company(request: Request, user: User) -> User:
-    """Gewählte Firma (Cookie) übernehmen, wenn der Benutzer dort Zugriff hat; Rolle gilt je Firma."""
+    """Gewählte Firma (Cookie) bzw. Mandant des API-Schlüssels übernehmen; Rolle gilt je Firma."""
     import dataclasses
     from uuid import UUID
 
     from app.core import tenancy
 
     tenancy.set_current(None)
+    if user.via_api_key:
+        if user.tenant_id is not None:
+            tenancy.set_current(user.tenant_id)
+        return user
     raw = request.cookies.get(tenancy.COOKIE)
     engine = getattr(request.app.state, "engine", None)
-    if not raw or engine is None or user.via_api_key:
+    if not raw or engine is None:
         return user
     try:
         company = UUID(raw)
@@ -43,12 +47,27 @@ async def _apply_company(request: Request, user: User) -> User:
             if home is None:
                 return user
             role = await role_in(conn, user.id, home, user.role, company)
-    except Exception:  # z. B. Tests ohne Datenbank
-        return user
+    except Exception as exc:
+        if get_settings().app_env == "test":
+            return user
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Mandantenprüfung vorübergehend nicht verfügbar"
+        ) from exc
     if role is None:
         return user
     tenancy.set_current(company)
     return dataclasses.replace(user, role=role)
+
+
+def require_home_admin(user: User) -> None:
+    """Systemweite Verwaltungsfunktionen (Backups, globale Rollen/Einstellungen, Documenso) nur für Admins der Stammfirma."""
+    from app.core import tenancy
+
+    if tenancy.current() != get_settings().tenant_id or not user.can("admin", "write"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Systemweite Verwaltung ist nur in der Stammfirma (Geschäftsführung) erlaubt",
+        )
 
 
 async def current_user(request: Request) -> User:

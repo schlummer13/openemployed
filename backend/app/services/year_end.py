@@ -166,7 +166,7 @@ async def tax_provision_proposal(conn: AsyncConnection, tenant_id: UUID, year: i
     from app.core.config import get_settings
     from app.services import tax_report
 
-    o = await tax_report.year_overview(conn, tenant_id, year, trade_tax_multiplier=get_settings().trade_tax_multiplier, is_ug=True)
+    o = await tax_report.year_overview(conn, tenant_id, year, trade_tax_multiplier=get_settings().trade_tax_multiplier)
     t = o["income_tax"]
     return {"kst": D(t["kst"]), "solz": D(t["solz"]), "gewst": D(t["gewst"])}
 

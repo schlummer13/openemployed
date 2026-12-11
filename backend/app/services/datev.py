@@ -40,6 +40,10 @@ DEFAULT_TAX_KEYS: dict[str, tuple[str | None, str | None]] = {
     # Steuerfall: (Konto, BU-Schlüssel) – Ausgang: Automatikkonten ohne BU; Eingang: BU-Schlüssel, Konto = Kategorie
     "OUT_DE_19": ("4400", None),
     "OUT_DE_7": ("4300", None),
+    "OUT_KLEINUNTERNEHMER": ("4185", None),
+    "OUT_EU_B2B_SERVICE": ("4336", None),
+    "OUT_EU_B2B_GOODS": ("4125", None),
+    "OUT_DRITTLAND_SERVICE": ("4338", None),
     "IN_DE_19": (None, "9"),
     "IN_DE_7": (None, "8"),
     "IN_BEWIRTUNG": (None, "9"),
@@ -71,7 +75,14 @@ async def get_settings(conn: AsyncConnection, tenant_id: UUID) -> dict[str, Any]
     from app.services.accounting import acc
 
     chart = str(settings["chart"])
-    defaults = dict(DEFAULT_TAX_KEYS) | {"OUT_DE_19": (acc(chart, "revenue_19"), None), "OUT_DE_7": (acc(chart, "revenue_7"), None)}
+    defaults = dict(DEFAULT_TAX_KEYS) | {
+        "OUT_DE_19": (acc(chart, "revenue_19"), None),
+        "OUT_DE_7": (acc(chart, "revenue_7"), None),
+        "OUT_KLEINUNTERNEHMER": (acc(chart, "revenue_kleinunternehmer"), None),
+        "OUT_EU_B2B_SERVICE": (acc(chart, "revenue_eu_service"), None),
+        "OUT_EU_B2B_GOODS": (acc(chart, "revenue_ig_goods"), None),
+        "OUT_DRITTLAND_SERVICE": (acc(chart, "revenue_third_country"), None),
+    }
     settings["tax_keys"] = [{"tax_case": c, "account": keys.get(c, d)[0], "bu_key": keys.get(c, d)[1], "required": c in NEEDS_KEY}
                             for c, d in defaults.items()]
     return settings
@@ -152,24 +163,40 @@ def debitor(customer_number: str) -> str:
     return digits
 
 
-async def _creditor(conn: AsyncConnection, tenant_id: UUID, supplier_id: UUID) -> str:
+async def _creditor(conn: AsyncConnection, tenant_id: UUID, supplier_id: UUID, *, persist: bool = True,
+                    ephemeral: dict[UUID, int] | None = None) -> str:
     acc = await conn.scalar(text("SELECT datev_account FROM suppliers WHERE id = :id"), {"id": supplier_id})
     if acc is None:
-        nxt = await conn.scalar(text("SELECT COALESCE(MAX(datev_account), 70000) + 1 FROM suppliers WHERE tenant_id = :t"),
-                                {"t": tenant_id})
-        await conn.execute(text("UPDATE suppliers SET datev_account = :a WHERE id = :id AND datev_account IS NULL"),
-                           {"a": nxt, "id": supplier_id})
+        if ephemeral is not None and supplier_id in ephemeral:
+            return str(ephemeral[supplier_id])
+        base = await conn.scalar(text("SELECT COALESCE(MAX(datev_account), 70000) FROM suppliers WHERE tenant_id = :t"),
+                                 {"t": tenant_id})
+        nxt = max(int(base or 70000), max(ephemeral.values(), default=70000) if ephemeral else 70000) + 1
+        if persist:
+            await conn.execute(text("UPDATE suppliers SET datev_account = :a WHERE id = :id AND datev_account IS NULL"),
+                               {"a": nxt, "id": supplier_id})
+        elif ephemeral is not None:
+            ephemeral[supplier_id] = nxt
         acc = nxt
     return str(acc)
 
 
-def _rate_case(rate: Decimal) -> str:
+def _rate_case(rate: Decimal, category: str | None = None) -> str:
+    cat_map = {
+        "E": "OUT_KLEINUNTERNEHMER",
+        "AE": "OUT_EU_B2B_SERVICE",
+        "K": "OUT_EU_B2B_GOODS",
+        "O": "OUT_DRITTLAND_SERVICE",
+    }
+    if category in cat_map:
+        return cat_map[category]
     return {D("19"): "OUT_DE_19", D("7"): "OUT_DE_7"}.get(D(rate).normalize(), "")
 
 
 async def collect(conn: AsyncConnection, tenant_id: UUID, start: dt.date, end: dt.date,
-                  settings: dict[str, Any]) -> tuple[list[Booking], list[str], dict[str, Any]]:
+                  settings: dict[str, Any], *, persist_creditors: bool = True) -> tuple[list[Booking], list[str], dict[str, Any]]:
     """Sammelt alle noch nicht final exportierten Buchungen des Zeitraums. Rückgabe: Buchungen, Probleme, Partner."""
+    ephemeral_creditors: dict[UUID, int] = {}
     keys = {k["tax_case"]: k for k in settings["tax_keys"]}
     personal = settings["use_personal_accounts"]
     bookings: list[Booking] = []
@@ -188,7 +215,7 @@ async def collect(conn: AsyncConnection, tenant_id: UUID, start: dt.date, end: d
             partners[deb] = inv
         name = inv["company_name"] or f"{inv['first_name'] or ''} {inv['last_name'] or ''}".strip()
         for group in inv["snapshot"]["tax_breakdown"]:
-            case = _rate_case(D(group["rate"]))
+            case = _rate_case(D(group["rate"]), group.get("category"))
             acc = keys.get(case, {}).get("account")
             if not acc:
                 problems.append(f"{inv['number']}: kein Erlöskonto für Steuersatz {group['rate']} %")
@@ -200,35 +227,52 @@ async def collect(conn: AsyncConnection, tenant_id: UUID, start: dt.date, end: d
 
     receipts = (await conn.execute(text(
         "SELECT r.id, r.kind, r.receipt_date, r.invoice_number, r.description, r.category, r.tax_case, r.net_amount, r.gross_amount, "
-        "r.expense_account, r.supplier_id, s.name AS supplier_name, s.country_code, s.vat_id "
+        "r.input_tax_amount, r.rc_tax_amount, r.expense_account, r.supplier_id, s.name AS supplier_name, s.country_code, s.vat_id "
         "FROM receipts r JOIN suppliers s ON s.id = r.supplier_id "
         f"WHERE r.tenant_id = :t AND r.status = 'booked' AND r.receipt_date BETWEEN :s AND :e AND {exported.format(col='r.id')} "
         "ORDER BY r.receipt_date"), {"t": tenant_id, "s": start, "e": end, "it": "receipt"})).mappings().all()
     for r in receipts:
-        cred = await _creditor(conn, tenant_id, r["supplier_id"]) if personal else settings["payables_account"]
+        cred = await _creditor(conn, tenant_id, r["supplier_id"], persist=persist_creditors, ephemeral=ephemeral_creditors) if personal \
+            else settings["payables_account"]
         if personal:
             partners[cred] = r
         key = keys.get(r["tax_case"], {})
-        if r["tax_case"] in NEEDS_KEY and not key.get("bu_key"):
+        is_rc = r["tax_case"] in ("IN_13B_EU_SERVICE", "IN_13B_DRITTLAND_SERVICE", "IN_IG_ERWERB")
+        ku_rc = is_rc and D(r["input_tax_amount"]) == 0 and D(r["rc_tax_amount"]) != 0
+        if r["tax_case"] in NEEDS_KEY and not ku_rc and not key.get("bu_key"):
             problems.append(f"Beleg {r['invoice_number'] or r['description']}: BU-Schlüssel für {r['tax_case']} fehlt (Steuerberater)")
             continue
+        from app.services.accounting import acc as acc_role
         from app.services.accounting import category_account
 
         # Vorrang: Automatikkonto des Steuerschlüssels (Steuerberater) → Konto am Beleg (Lieferanten-Regel) → Kategorie
         expense_acc = key.get("account") or r["expense_account"] or category_account(settings["chart"], r["category"])
-        amount = D(r["net_amount"]) if r["tax_case"] in ("IN_13B_EU_SERVICE", "IN_13B_DRITTLAND_SERVICE", "IN_IG_ERWERB") \
-            else D(r["gross_amount"])
+        amount = D(r["net_amount"]) if is_rc else D(r["gross_amount"])
+        # Kein Vorsteuerabzug (Kleinunternehmer § 19 UStG): keinen Vorsteuer-BU-Schlüssel übergeben
+        bu_key = (
+            None
+            if (r["tax_case"] in ("IN_DE_19", "IN_DE_7", "IN_BEWIRTUNG") and D(r["input_tax_amount"]) == 0) or ku_rc
+            else key.get("bu_key")
+        )
         doc = r["invoice_number"] or str(r["id"])[:8]
         label = f"{'Storno ' if r['kind'] == 'reversal' else ''}{r['supplier_name']} {r['description']}"
         if r["tax_case"] == "IN_BEWIRTUNG" or r["category"] == "hospitality":
             deductible = (amount * BEWIRTUNG_DEDUCTIBLE).quantize(CENT)
-            bookings.append(Booking(deductible, expense_acc, cred, key.get("bu_key"), r["receipt_date"], doc, "", label,
+            bookings.append(Booking(deductible, expense_acc, cred, bu_key, r["receipt_date"], doc, "", label,
                                     "receipt", r["id"]))
             nd_account = "4654" if settings["chart"] == "SKR03" else HOSPITALITY_NONDEDUCTIBLE_ACCOUNT
-            bookings.append(Booking(amount - deductible, nd_account, cred, key.get("bu_key"), r["receipt_date"],
+            bookings.append(Booking(amount - deductible, nd_account, cred, bu_key, r["receipt_date"],
                                     doc, "", f"{label} (nicht abzf. 30 %)", "receipt", r["id"]))
         else:
-            bookings.append(Booking(amount, expense_acc, cred, key.get("bu_key"), r["receipt_date"], doc, "", label, "receipt", r["id"]))
+            bookings.append(Booking(amount, expense_acc, cred, bu_key, r["receipt_date"], doc, "", label, "receipt", r["id"]))
+        if ku_rc:
+            # Kleinunternehmer § 13b: geschuldete USt ohne Vorsteuerabzug als separate Buchung an USt § 13b
+            bookings.append(Booking(
+                D(r["rc_tax_amount"]),
+                acc_role(settings["chart"], "non_deductible_vat_19"),
+                acc_role(settings["chart"], "rc_output_vat_19"),
+                None, r["receipt_date"], doc, "", f"{label} (USt § 13b ohne VSt)", "receipt", r["id"],
+            ))
 
     payments = (await conn.execute(text(
         "SELECT p.id, p.paid_on, p.amount, p.reversed_at, i.number, c.number AS customer_number FROM payments p "
@@ -259,7 +303,8 @@ async def collect(conn: AsyncConnection, tenant_id: UUID, start: dt.date, end: d
         f"WHERE r.tenant_id = :t AND r.status = 'booked' AND r.kind = 'expense' AND r.reversed_by IS NULL AND r.paid_on BETWEEN :s AND :e "
         f"AND {exported.format(col='r.id')}"), {"t": tenant_id, "s": start, "e": end, "it": "receipt_payment"})).mappings().all()
     for r in rpay:
-        cred = await _creditor(conn, tenant_id, r["supplier_id"]) if personal else settings["payables_account"]
+        cred = await _creditor(conn, tenant_id, r["supplier_id"], persist=persist_creditors, ephemeral=ephemeral_creditors) if personal \
+            else settings["payables_account"]
         bookings.append(Booking(D(r["gross_amount"]), cred, settings["bank_account"], None, r["paid_on"],
                                 r["invoice_number"] or str(r["id"])[:8], "", f"Zahlung {r['description']}", "receipt_payment", r["id"]))
     return bookings, problems, partners
@@ -346,7 +391,7 @@ async def export(conn: AsyncConnection, ledger: Any, tenant_id: UUID, start: dt.
         raise DatevError("Berater- und Mandantennummer fehlen (Einstellungen → DATEV)")
     # Exporte serialisieren: zwei gleichzeitige finale Exporte dürfen keine Buchung doppelt enthalten
     await conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": 0x5E1B_0003})
-    bookings, problems, partners = await collect(conn, tenant_id, start, end, settings)
+    bookings, problems, partners = await collect(conn, tenant_id, start, end, settings, persist_creditors=final)
     if problems and final:
         raise DatevError("Export nicht möglich: " + "; ".join(problems[:10]))
     if final and not bookings:

@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::chain::{format_timestamp, StoredRecord, VerifyReport};
 use crate::db::{self, NumberRange, SealInput};
 use crate::error::AppError;
+use crate::numbering::{validate_range_key, NumberPattern};
 use crate::validate;
 
 #[derive(Clone)]
@@ -170,6 +171,16 @@ pub fn validate_seal_request(req: SealRequest, today: time::Date) -> Result<Seal
             "issue_date nur zusammen mit number_range".into(),
         ));
     }
+    // Nummernkreis-Syntax bereits vor dem globalen Datenbank-Lock prüfen
+    if let Some(ref nr) = req.number_range {
+        validate_range_key(&nr.key)?;
+        let pattern = NumberPattern::parse(&nr.pattern)?;
+        if pattern.uses_year() && number_year.is_none() {
+            return Err(AppError::BadRequest(
+                "issue_date erforderlich für Nummernkreise mit {YYYY}".into(),
+            ));
+        }
+    }
 
     Ok(SealInput {
         tenant_id: req.tenant_id,
@@ -259,7 +270,7 @@ async fn period_status(
     State(state): State<AppState>,
     Path((tenant_id, period)): Path<(Uuid, String)>,
 ) -> Result<Json<PeriodStatus>, AppError> {
-    validate::period(&period)?;
+    validate::booking_period(&period)?;
     let seq = db::period_lock(&state.pool, tenant_id, &period).await?;
     Ok(Json(PeriodStatus {
         period,
@@ -335,5 +346,23 @@ mod tests {
         let mut v = base();
         v.as_object_mut().unwrap().remove("number_range");
         assert!(validate_seal_request(req(v), date!(2026 - 11 - 14)).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_number_range_early() {
+        let mut v = base();
+        v["number_range"] = json!({"key": "invoice", "pattern": "OHNE-SEQ"});
+        assert!(validate_seal_request(req(v), date!(2026 - 11 - 14)).is_err());
+        let mut v2 = base();
+        v2.as_object_mut().unwrap().remove("issue_date");
+        assert!(validate_seal_request(req(v2), date!(2026 - 11 - 14)).is_err());
+    }
+
+    #[test]
+    fn accepts_closing_period_13() {
+        let mut v = base();
+        v["posting_period"] = json!("2026-13");
+        assert!(validate_seal_request(req(v), date!(2026 - 11 - 14)).is_ok());
+        assert!(validate::booking_period("2026-13").is_ok());
     }
 }

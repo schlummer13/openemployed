@@ -20,6 +20,26 @@ function Stat({ label, value, hint, tone }: { label: string; value: string; hint
   );
 }
 
+function ProgressBar({ value, limit, label }: { value: string; limit: string; label: string }) {
+  const v = Number(value) || 0;
+  const lim = Number(limit) || 1;
+  const pct = Math.min(100, Math.max(0, (v / lim) * 100));
+  const barColor = v > lim ? "bg-red-600" : pct >= 80 ? "bg-amber-500" : "bg-emerald-600";
+  return (
+    <div>
+      <div className="mb-1 flex justify-between text-xs">
+        <span className="text-slate-600 dark:text-slate-400">{label}</span>
+        <span className="tabular font-medium">
+          {formatEuro(value)} / {formatEuro(limit)} ({pct.toFixed(0)} %)
+        </span>
+      </div>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+        <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
 export default function TaxPage() {
   const fb = useFeedback();
   const thisYear = new Date().getFullYear();
@@ -40,11 +60,15 @@ export default function TaxPage() {
   }, [year]);
   useEffect(load, [load]);
 
-  const periods = useMemo(() => (calendar?.deadlines ?? []).filter((d) => d.kind === "ustva" && d.period).map((d) => d.period as string), [calendar]);
+  const periods = useMemo(() => {
+    const fromCal = (calendar?.deadlines ?? []).filter((d) => d.kind === "ustva" && d.period).map((d) => d.period as string);
+    if (fromCal.length) return fromCal;
+    // Kleinunternehmer haben keine regulären UStVA-Termine – trotzdem Monate/Quartale für §-13b-Prüfung wählbar halten
+    return [1, 2, 3, 4].map((q) => `${year}-Q${q}`);
+  }, [calendar, year]);
 
   useEffect(() => {
     if (periods.length && !periods.includes(spec)) {
-      // Standard: ältester offener Zeitraum mit Buchungen – sonst der laufende Zeitraum
       const now = new Date();
       const m = now.getMonth() + 1;
       const current = calendar?.filing === "monthly" ? `${now.getFullYear()}-${String(m).padStart(2, "0")}` : `${now.getFullYear()}-Q${Math.ceil(m / 3)}`;
@@ -87,12 +111,22 @@ export default function TaxPage() {
 
   const t = overview?.income_tax;
   const vatPayableYtd = overview?.totals.vat_payable ?? "0";
+  const isSmallBiz = Boolean(overview?.small_business);
+  const isEuer = overview?.accounting_method === "euer";
+  const isCorp = t?.tax_regime === "corp";
+  const isFreelancer = t?.tax_regime === "freelancer";
+  const isGbr = t?.tax_regime === "gbr";
+  const isUg = overview?.legal_form === "UG (haftungsbeschränkt)";
 
   return (
     <>
       <PageHeader
         title="Steuern"
-        description="Gewinn, Steuerrücklagen und Umsatzsteuer-Voranmeldung auf Basis festgeschriebener Rechnungen und gebuchter Belege (Soll-Versteuerung)."
+        description={
+          overview
+            ? `${overview.legal_form} · ${isEuer ? "EÜR (§ 4 Abs. 3 EStG)" : "Bilanz"} · ${isSmallBiz ? "Kleinunternehmerregelung (§ 19 UStG)" : overview.vat_cash_accounting ? "Ist-Versteuerung (§ 20 UStG)" : "Regelbesteuerung (Soll-Versteuerung)"}`
+            : "Gewinn, Steuerrücklagen und Umsatzsteuer-Voranmeldung auf Basis festgeschriebener Rechnungen und gebuchter Belege."
+        }
         actions={
           <Select aria-label="Jahr" value={year} onChange={(e) => setYear(Number(e.target.value))} className="w-28">
             {[thisYear - 1, thisYear, thisYear + 1].map((y) => <option key={y} value={y}>{y}</option>)}
@@ -103,26 +137,114 @@ export default function TaxPage() {
 
       {overview && t && (
         <>
+          {isSmallBiz && overview.kleinunternehmer && (
+            <Card className="mb-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-medium">Kleinunternehmerregelung (§ 19 UStG) – Umsatzgrenzen</h2>
+                  <p className="text-xs text-slate-500">Rechtsstand ab 2025 (JStG 2024): max. 25.000 € im Vorjahr und 100.000 € im laufenden Jahr.</p>
+                </div>
+                <Badge tone={overview.kleinunternehmer.exceeded ? "red" : overview.kleinunternehmer.warning ? "amber" : "green"}>
+                  {overview.kleinunternehmer.exceeded ? "Grenze überschritten" : overview.kleinunternehmer.warning ? "Grenze bald erreicht" : "Im Rahmen"}
+                </Badge>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                <ProgressBar label={`Vorjahr ${year - 1} (Grenze für ${year})`} value={overview.kleinunternehmer.prev_year_revenue} limit={overview.kleinunternehmer.prev_limit} />
+                <ProgressBar label={`Laufendes Jahr ${year} (harte Jahresgrenze)`} value={overview.kleinunternehmer.current_year_revenue} limit={overview.kleinunternehmer.current_limit} />
+              </div>
+              {overview.kleinunternehmer.message && (
+                <div className="mt-3">
+                  <Alert kind={overview.kleinunternehmer.exceeded ? "error" : "warning"}>{overview.kleinunternehmer.message}</Alert>
+                </div>
+              )}
+            </Card>
+          )}
+
           <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat label={`Umsatz netto ${year}`} value={formatEuro(overview.totals.revenue)} />
-            <Stat label="Aufwand" value={formatEuro(overview.totals.expense)} />
+            <Stat label={isSmallBiz ? `Umsatz ${year} (§ 19 UStG)` : `Umsatz netto ${year}`} value={formatEuro(overview.totals.revenue)} />
+            <Stat label="Aufwand / Betriebsausgaben" value={formatEuro(overview.totals.expense)} hint={isSmallBiz ? "inkl. nicht abziehbarer USt" : undefined} />
             <Stat label="Gewinn vor Steuern" value={formatEuro(t.profit_before_tax)} tone={Number(t.profit_before_tax) < 0 ? "red" : "green"} />
-            <Stat label="Zurücklegen (Steuern gesamt)" value={formatEuro(overview.reserve_total)} hint="Ertragsteuern + offene USt-Zahllast des Jahres" />
+            <Stat label="Zurücklegen (Steuern gesamt)" value={formatEuro(overview.reserve_total)} hint={isSmallBiz ? "Ertragsteuern + ggf. § 13b USt" : "Ertragsteuern + offene USt-Zahllast des Jahres"} />
           </div>
+
+          {isEuer && overview.euer && (
+            <Card className="mb-4">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-medium">EÜR-Übersicht {year} (§ 4 Abs. 3 EStG – Zufluss-/Abflussprinzip)</h2>
+                <Badge tone="blue">nach Zahlungsdatum</Badge>
+              </div>
+              <div className="grid gap-3 text-sm tabular sm:grid-cols-4">
+                <div><p className="text-xs text-slate-500">Betriebseinnahmen (bezahlt)</p><p className="font-semibold">{formatEuro(overview.euer.cash_in)}</p></div>
+                <div><p className="text-xs text-slate-500">Betriebsausgaben (bezahlt)</p><p className="font-semibold">{formatEuro(overview.euer.cash_out)}</p></div>
+                <div><p className="text-xs text-slate-500">davon steuerlich abziehbar</p><p className="font-semibold">{formatEuro(overview.euer.cash_out_deductible)}</p></div>
+                <div>
+                  <p className="text-xs text-slate-500">EÜR-Gewinn / Überschuss</p>
+                  <p className={`font-semibold ${Number(overview.euer.profit) < 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                    {formatEuro(overview.euer.profit)}
+                  </p>
+                </div>
+              </div>
+            </Card>
+          )}
 
           <div className="mb-6 grid gap-4 lg:grid-cols-2">
             <Card>
-              <h2 className="mb-3 font-medium">Rücklagen (Schätzung {year})</h2>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-medium">Rücklagen (Schätzung {year})</h2>
+                <div className="flex flex-wrap gap-1.5">
+                  {t.tax_basis === "euer" && <Badge tone="slate">EÜR-Basis</Badge>}
+                  <Badge tone="blue">{overview.legal_form}</Badge>
+                </div>
+              </div>
               <dl className="space-y-1 text-sm tabular">
-                <div className="flex justify-between"><dt className="text-slate-500">Umsatzsteuer-Zahllast (Jahr)</dt><dd>{formatEuro(vatPayableYtd)}</dd></div>
-                <div className="flex justify-between"><dt className="text-slate-500">Körperschaftsteuer ({t.kst_rate.replace(/\.0+$/, "")} %)</dt><dd>{formatEuro(t.kst)}</dd></div>
-                <div className="flex justify-between"><dt className="text-slate-500">Solidaritätszuschlag (5,5 % der KSt)</dt><dd>{formatEuro(t.solz)}</dd></div>
-                <div className="flex justify-between"><dt className="text-slate-500">Gewerbesteuer (3,5 % × {t.trade_tax_multiplier} % auf {formatEuro(t.gewst_base)})</dt><dd>{formatEuro(t.gewst)}</dd></div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-500">{isSmallBiz ? "USt-Zahllast (nur § 13b / igE)" : "Umsatzsteuer-Zahllast (Jahr)"}</dt>
+                  <dd>{formatEuro(vatPayableYtd)}</dd>
+                </div>
+                {isCorp ? (
+                  <>
+                    <div className="flex justify-between"><dt className="text-slate-500">Körperschaftsteuer ({t.kst_rate.replace(/\.0+$/, "")} %)</dt><dd>{formatEuro(t.kst)}</dd></div>
+                    <div className="flex justify-between"><dt className="text-slate-500">Solidaritätszuschlag (5,5 % der KSt)</dt><dd>{formatEuro(t.solz)}</dd></div>
+                    <div className="flex justify-between"><dt className="text-slate-500">Gewerbesteuer (3,5 % × {t.trade_tax_multiplier} % auf {formatEuro(t.gewst_base)})</dt><dd>{formatEuro(t.gewst)}</dd></div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex justify-between">
+                      <dt className="text-slate-500">
+                        {isGbr ? "Einkommensteuer (Orientierung Gesellschafter, § 32a EStG)" : "Einkommensteuer (§ 32a EStG Grundtarif)"}
+                      </dt>
+                      <dd>{formatEuro(t.est)}</dd>
+                    </div>
+                    {Number(t.gewst_credit) > 0 && (
+                      <div className="flex justify-between text-xs text-emerald-700 dark:text-emerald-400">
+                        <dt>↳ davon bereits angerechnete GewSt (§ 35 EStG)</dt>
+                        <dd>−{formatEuro(t.gewst_credit)}</dd>
+                      </div>
+                    )}
+                    <div className="flex justify-between"><dt className="text-slate-500">Solidaritätszuschlag (mit Freigrenze)</dt><dd>{formatEuro(t.solz)}</dd></div>
+                    {isFreelancer ? (
+                      <div className="flex justify-between"><dt className="text-slate-500">Gewerbesteuer (Freiberufler § 18 EStG: befreit)</dt><dd>{formatEuro("0.00")}</dd></div>
+                    ) : (
+                      <div className="flex justify-between">
+                        <dt className="text-slate-500">Gewerbesteuer (nach {formatEuro(t.gewst_allowance)} Freibetrag, {t.trade_tax_multiplier} %)</dt>
+                        <dd>{formatEuro(t.gewst)}</dd>
+                      </div>
+                    )}
+                  </>
+                )}
                 <div className="flex justify-between border-t border-slate-200 pt-1 font-semibold dark:border-slate-700"><dt>Ertragsteuern gesamt</dt><dd>{formatEuro(t.total)}</dd></div>
                 <div className="flex justify-between pt-2"><dt className="text-slate-500">Gewinn nach Steuern</dt><dd>{formatEuro(t.profit_after_tax)}</dd></div>
-                <div className="flex justify-between"><dt className="text-slate-500">Gesetzliche UG-Rücklage (25 %, bleibt in der Firma)</dt><dd>{formatEuro(t.ug_reserve)}</dd></div>
+                {isUg && (
+                  <div className="flex justify-between"><dt className="text-slate-500">Gesetzliche UG-Rücklage (25 %, bleibt in der Firma)</dt><dd>{formatEuro(t.ug_reserve)}</dd></div>
+                )}
               </dl>
-              <p className="mt-3 text-xs text-slate-500">⚠️ Schätzung ohne Hinzurechnungen, Verlustvorträge und Vorauszahlungen. Steuerlich abziehbarer Aufwand berücksichtigt (z. B. Bewirtung 70 %).</p>
+              <p className="mt-3 text-xs text-slate-500">
+                {isCorp
+                  ? "⚠️ Schätzung ohne Hinzurechnungen (§ 8 GewStG) und Vorauszahlungen. Steuerlich abziehbarer Aufwand berücksichtigt (z. B. Bewirtung 70 %)."
+                  : isGbr
+                    ? "⚠️ Schätzung: Gewerbesteuer fällt auf Ebene der GbR an (24.500 € Freibetrag). Einkommensteuer fällt individuell bei den Gesellschaftern entsprechend ihrer Gewinnanteile an (Grundtarif-Näherung ohne sonstige Einkünfte)."
+                    : "⚠️ Schätzung nach Grundtarif (§ 32a EStG) ohne private Sonderausgaben, Vorsorgeaufwendungen, Kirchensteuer oder weitere Einkünfte."}
+              </p>
             </Card>
 
             <Card>
@@ -135,7 +257,11 @@ export default function TaxPage() {
                   </li>
                 ))}
               </ul>
-              <p className="mt-3 text-xs text-slate-500">Voranmeldung {calendar?.filing === "monthly" ? "monatlich" : "vierteljährlich"}{calendar?.extension ? " mit Dauerfristverlängerung" : ""}; Termine auf Werktage (NRW) verschoben.</p>
+              <p className="mt-3 text-xs text-slate-500">
+                {isSmallBiz
+                  ? "Kleinunternehmer (§ 19 UStG): Keine regulären UStVA-Termine. Termine auf Werktage verschoben."
+                  : `Voranmeldung ${calendar?.filing === "monthly" ? "monatlich" : "vierteljährlich"}${calendar?.extension ? " mit Dauerfristverlängerung" : ""}; Termine auf Werktage verschoben.`}
+              </p>
             </Card>
           </div>
         </>
@@ -143,7 +269,10 @@ export default function TaxPage() {
 
       <Card className="mb-6">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-medium">Umsatzsteuer-Voranmeldung</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-medium">Umsatzsteuer-Voranmeldung</h2>
+            {!vat?.small_business && vat?.vat_cash_accounting && <Badge tone="blue">Ist-Versteuerung (§ 20 UStG)</Badge>}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <Select aria-label="Zeitraum" value={spec} onChange={(e) => setSpec(e.target.value)} className="w-48">
               {periods.map((p) => <option key={p} value={p}>{periodLabel(p)}</option>)}
@@ -151,6 +280,7 @@ export default function TaxPage() {
             {vat?.locked ? <Badge tone="green">gesperrt</Badge> : <Button variant="primary" onClick={lock} disabled={busy || !vat?.closable} title={vat?.closable ? "" : "Zeitraum noch nicht abgelaufen"}>Festschreiben & sperren</Button>}
           </div>
         </div>
+        {vat?.small_business_note && <div className="mb-3"><Alert kind="info">{vat.small_business_note}</Alert></div>}
         {vat && (
           <div className="overflow-x-auto"><table className="w-full text-sm tabular">
             <thead className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800">
@@ -190,7 +320,7 @@ export default function TaxPage() {
       </Card>
 
       <div className="mb-6 grid gap-4 lg:grid-cols-2">
-        <Prepayments year={year} />
+        <Prepayments year={year} legalForm={overview?.legal_form} smallBusiness={isSmallBiz} />
         <ZmPanel year={year} />
       </div>
 
@@ -200,7 +330,7 @@ export default function TaxPage() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[720px] text-sm tabular">
               <thead className="border-b border-slate-200 text-left text-xs text-slate-500 dark:border-slate-800">
-                <tr><th className="pb-2 font-medium">Monat</th><th className="pb-2 text-right font-medium">Umsatz netto</th><th className="pb-2 text-right font-medium">Aufwand</th><th className="pb-2 text-right font-medium">Gewinn</th><th className="pb-2 text-right font-medium">USt</th><th className="pb-2 text-right font-medium">Vorsteuer</th><th className="pb-2 text-right font-medium">Zahllast</th></tr>
+                <tr><th className="pb-2 font-medium">Monat</th><th className="pb-2 text-right font-medium">{isSmallBiz ? "Umsatz" : "Umsatz netto"}</th><th className="pb-2 text-right font-medium">Aufwand</th><th className="pb-2 text-right font-medium">Gewinn</th><th className="pb-2 text-right font-medium">USt</th><th className="pb-2 text-right font-medium">Vorsteuer</th><th className="pb-2 text-right font-medium">Zahllast</th></tr>
               </thead>
               <tbody>
                 {overview.months.map((m) => (

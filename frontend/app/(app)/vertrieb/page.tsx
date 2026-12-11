@@ -33,7 +33,7 @@ export default function SalesPage() {
   const { toast, prompt, confirm } = useFeedback();
   const load = useCallback(() => { void api<Board>("GET", "/api/crm").then(setBoard); }, []);
   useEffect(load, [load]);
-  useEffect(() => { void api<{ shareholders: Person[] }>("GET", "/api/team").then((t) => setPeople(t.shareholders)).catch(() => undefined); }, []);
+  useEffect(() => { void api<{ shareholders: Person[] }>("GET", "/api/team/directory").then((t) => setPeople(t.shareholders)).catch(() => undefined); }, []);
   const open = async (id: string) => setDetail(await api("GET", `/api/crm/leads/${id}`));
   const run = async (fn: () => Promise<unknown>, msg?: string) => {
     try { await fn(); if (msg) toast(msg); load(); if (detail) void open(detail.id); } catch (e) { toast(e instanceof HttpError ? e.message : "Aktion fehlgeschlagen", "error"); }

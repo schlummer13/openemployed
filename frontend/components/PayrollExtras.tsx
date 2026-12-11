@@ -18,7 +18,8 @@ const KINDS: Record<string, string> = {
   overtime: "Überstunden (manuell)", tax_free: "Steuerfreie Erstattung (z. B. Auslagen)", advance: "Vorschuss (Abzug vom Netto)", deduction: "Sonstiger Nettoabzug",
 };
 const dl = (iso: string | null) => (iso ? new Date(iso.slice(0, 10) + "T12:00:00").toLocaleDateString("de-DE") : "–");
-const today = () => new Date().toISOString().slice(0, 10);
+import { todayBerlin } from "@/lib/dates";
+const today = () => todayBerlin();
 
 /** Ergänzungen zum Lohnlauf: Lohnpositionen, Pfändungen, Meldewesen (DEÜV, Beitragsnachweise), Lohnsteuerbescheinigungen, Einstellungen. */
 export function PayrollExtras({ employees, period, onChange }: { employees: Emp[]; period: string; onChange?: () => void }) {

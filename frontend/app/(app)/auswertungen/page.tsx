@@ -1,16 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Card, CardHeader, PageHeader, PageSkeleton, Select } from "@/components/ui";
+import { Alert, Card, CardHeader, PageHeader, PageSkeleton, Select } from "@/components/ui";
 import { formatEuro } from "@/lib/api";
-import { api } from "@/lib/http";
+import { recentMonthsBerlin } from "@/lib/dates";
+import { api, HttpError } from "@/lib/http";
+import type { Branch } from "@/lib/types";
 
 interface Row { key: string; label: string; sum: boolean; month: string; month_pct: string | null; ytd: string; ytd_pct: string | null; prev_month: string; prev_ytd: string; delta_month: string; delta_ytd: string }
 interface Bwa { period: string; rows: Row[]; trend: { month: string; output: string; costs: string; result: string }[]; note: string }
 
-const label = (p: string) => new Date(`${p}-01T00:00:00`).toLocaleDateString("de-DE", { month: "long", year: "numeric" });
-const short = (p: string) => new Date(`${p}-01T00:00:00`).toLocaleDateString("de-DE", { month: "short" });
-const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.toISOString().slice(0, 7); };
+const label = (p: string) => new Date(`${p}-01T12:00:00Z`).toLocaleDateString("de-DE", { month: "long", year: "numeric", timeZone: "Europe/Berlin" });
+const short = (p: string) => new Date(`${p}-01T12:00:00Z`).toLocaleDateString("de-DE", { month: "short", timeZone: "Europe/Berlin" });
+const lastMonth = () => recentMonthsBerlin(2)[1]!;
 
 function Delta({ v }: { v: string }) {
   const n = Number(v);
@@ -20,15 +22,39 @@ function Delta({ v }: { v: string }) {
 
 export default function BwaPage() {
   const [period, setPeriod] = useState(lastMonth());
+  const [branchId, setBranchId] = useState("");
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [data, setData] = useState<Bwa | null>(null);
-  useEffect(() => { setData(null); void api<Bwa>("GET", `/api/reports/bwa/${period}`).then(setData); }, [period]);
-  const months = Array.from({ length: 24 }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); return d.toISOString().slice(0, 7); });
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void api<{ branches: Branch[] }>("GET", "/api/branches").then((r) => setBranches(r.branches)).catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    setData(null);
+    setError(null);
+    const qs = branchId ? `?branch_id=${encodeURIComponent(branchId)}` : "";
+    void api<Bwa>("GET", `/api/reports/bwa/${period}${qs}`)
+      .then(setData)
+      .catch((e) => setError(e instanceof HttpError ? e.message : "BWA konnte nicht geladen werden"));
+  }, [period, branchId]);
+  const months = recentMonthsBerlin(24);
   const max = data ? Math.max(1, ...data.trend.flatMap((t) => [Number(t.output), Number(t.costs)])) : 1;
   return (
     <>
-      <PageHeader title="Auswertungen" eyebrow="Finanzen" description="Betriebswirtschaftliche Auswertung (BWA) je Monat mit Jahreswerten und Vorjahresvergleich – wie vom Steuerberater, nur jederzeit aktuell."
-        actions={<Select aria-label="Monat" value={period} onChange={(e) => setPeriod(e.target.value)} className="!w-48">{months.map((m) => <option key={m} value={m}>{label(m)}</option>)}</Select>} />
-      {!data ? <PageSkeleton stats={0} /> : (
+      <PageHeader title="Auswertungen" eyebrow="Finanzen" description="Betriebswirtschaftliche Auswertung (BWA) je Monat mit Jahreswerten und Vorjahresvergleich – auch gezielt pro Niederlassung."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            {branches.length > 0 && (
+              <Select aria-label="Niederlassung" value={branchId} onChange={(e) => setBranchId(e.target.value)} className="!w-48">
+                <option value="">Alle Niederlassungen</option>
+                {branches.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
+              </Select>
+            )}
+            <Select aria-label="Monat" value={period} onChange={(e) => setPeriod(e.target.value)} className="!w-48">{months.map((m) => <option key={m} value={m}>{label(m)}</option>)}</Select>
+          </div>
+        } />
+      {error && <Alert>{error}</Alert>}
+      {!data && !error ? <PageSkeleton stats={0} /> : data && (
         <div className="grid gap-6">
           <Card>
             <CardHeader title="Entwicklung der letzten 12 Monate" description="Gesamtleistung, Kosten und Ergebnis" />

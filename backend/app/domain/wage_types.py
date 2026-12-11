@@ -53,11 +53,12 @@ def garnishable(net: D, dependents: int, p: GarnishmentParams = GarnishmentParam
     """Pfändbarer Betrag des Nettoeinkommens (§ 850c ZPO)."""
     deps = max(0, dependents)
     free = p.base + (p.first_dependent if deps >= 1 else D(0)) + p.further_dependent * min(max(0, deps - 1), 4)
-    rounded = (net / 10).to_integral_value(rounding=ROUND_DOWN) * 10
-    if rounded <= free:
+    if net <= free:
         return D(0)
+    capped = min(net, p.cap)
+    rounded = (capped / 10).to_integral_value(rounding=ROUND_DOWN) * 10
+    within = max(D(0), rounded - free) if net <= p.cap else max(D(0), p.cap - free)
     share = GARNISH_SHARE.get(deps, D("0.1"))
-    within = min(rounded, p.cap) - free
     above = max(D(0), net - p.cap)
     return (within * share + above).quantize(CENT, rounding=ROUND_DOWN)
 
@@ -87,7 +88,10 @@ def absence_effect(absences: list[dict[str, object]], first: dt.date, last: dt.d
         s, e = a["start_date"], a["end_date"]
         if not (isinstance(s, dt.date) and isinstance(e, dt.date)):
             continue
-        if episodes and (s - episodes[-1][1]).days <= 2:
+        # Zusammenhängend auch über ein Wochenende (Freitag → Montag = 3 Tage Differenz)
+        gap = (s - episodes[-1][1]).days if episodes else 99
+        weekend_bridge = episodes and gap == 3 and episodes[-1][1].weekday() == 4 and s.weekday() == 0
+        if episodes and (gap <= 2 or weekend_bridge):
             episodes[-1][1] = max(episodes[-1][1], e)
         else:
             episodes.append([s, e])

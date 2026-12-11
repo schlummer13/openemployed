@@ -54,9 +54,9 @@ def retain_until(document_date: dt.date, years: int) -> dt.date:
 def extract_text(content: bytes, mime: str) -> str | None:
     try:
         if mime == "application/pdf":
-            from app.services.ai import pdf_to_text_and_images
+            from app.services.ai import extract_pdf_text
 
-            txt, _ = pdf_to_text_and_images(content, max_pages=20)
+            txt = extract_pdf_text(content, max_pages=20)
             return txt[:200_000] or None
         if mime in ("application/xml", "text/xml", "text/plain", "text/csv"):
             return content.decode("utf-8", errors="replace")[:200_000]

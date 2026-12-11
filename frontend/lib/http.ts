@@ -1,4 +1,5 @@
 // Generischer API-Zugriff: Fehler als ApiError mit deutscher Meldung, 401 → Anmeldung.
+import { todayBerlin } from "@/lib/dates";
 
 export class HttpError extends Error {
   constructor(
@@ -84,7 +85,8 @@ export async function upload<T>(path: string, file: File, fields: Record<string,
   for (const [k, v] of Object.entries(fields)) fd.append(k, v);
   const res = await fetch(path, { method: "POST", body: fd, cache: "no-store" });
   if (res.status === 401) {
-    window.location.replace(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+    const next = window.location.pathname + window.location.search;
+    window.location.replace(`/login?next=${encodeURIComponent(next)}`);
     throw new HttpError("Nicht angemeldet", 401);
   }
   const data: unknown = await res.json().catch(() => null);
@@ -99,7 +101,5 @@ export function formatDate(iso: string | null | undefined): string {
 }
 
 export function todayIso(): string {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
-  return local.toISOString().slice(0, 10);
+  return todayBerlin();
 }

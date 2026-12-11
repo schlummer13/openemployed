@@ -240,9 +240,8 @@ function StepList({ steps, onChange, meta, lastRun, depth }: { steps: Step[]; on
       <AddButton types={types} onAdd={(t) => insert(0, t)} />
       {steps.map((s, i) => {
         const log = lastRun?.log.find((l) => l.id === s.id);
-        const c = s.config as Record<string, unknown>;
         return (
-          <div key={s.id + i}>
+          <div key={i}>
             <div className="mx-auto h-3 w-px bg-slate-300 dark:bg-white/20" />
             <div className={`min-w-0 rounded-xl border ${depth > 1 ? "p-2.5" : "p-3 sm:p-4"} ${s.type === "if" ? "border-sky-200 bg-sky-50/50 dark:border-sky-500/30 dark:bg-sky-500/5" : "border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900"}`}>
               <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -342,8 +341,7 @@ function StepForm({ step, meta, onChange }: { step: Step; meta: Meta; onChange: 
       return <div className="grid gap-2">
         <div className="flex gap-2"><Select aria-label="Methode" value={c.method} onChange={(e) => onChange({ method: e.target.value })} className="!w-28">{["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => <option key={m}>{m}</option>)}</Select><Input aria-label="URL" className="font-mono text-xs" value={c.url ?? ""} onChange={(e) => onChange({ url: e.target.value })} /></div>
         <HeaderEditor value={(step.config.headers as Record<string, string>) ?? {}} onChange={(h) => onChange({ headers: h })} />
-        <Textarea aria-label="Body (JSON oder Text)" rows={3} className="font-mono text-xs" placeholder='{"text": "Rechnung {{data.number}}"}' value={typeof step.config.body === "string" ? step.config.body : JSON.stringify(step.config.body ?? "", null, 2)}
-          onChange={(e) => { let v: unknown = e.target.value; try { v = JSON.parse(e.target.value); } catch { /* Text */ } onChange({ body: v }); }} />
+        <HttpBodyEditor value={step.config.body} onChange={(b) => onChange({ body: b })} />
         <p className="text-xs text-slate-500">Antwort steht danach unter <code>{`{{steps.${step.id}.body…}}`}</code> bereit. Interne Netzadressen sind gesperrt.</p>
       </div>;
     case "python":
@@ -352,4 +350,26 @@ function StepForm({ step, meta, onChange }: { step: Step; meta: Meta; onChange: 
         <p className="text-xs text-slate-500">Eingabe <code>data</code> (mit <code>data[&quot;data&quot;]</code> und <code>data[&quot;steps&quot;]</code>), Ergebnis in <code>result</code>. Erlaubt sind <code>requests</code> (nur öffentliche Adressen), <code>re</code>, json, math, datetime, decimal u. a. – keine Dateien, keine Prozesse, max. 5 s CPU / 20 s Laufzeit / 256 MB.</p>
       </div>;
   }
+}
+
+function HttpBodyEditor({ value, onChange }: { value: unknown; onChange: (v: unknown) => void }) {
+  const [draft, setDraft] = useState<string>(() =>
+    typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2),
+  );
+  return (
+    <Textarea
+      aria-label="Body (JSON oder Text)"
+      rows={3}
+      className="font-mono text-xs"
+      placeholder='{"text": "Rechnung {{data.number}}"}'
+      value={draft}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        let parsed: unknown = raw;
+        try { parsed = JSON.parse(raw); } catch { /* Rohtext */ }
+        onChange(parsed);
+      }}
+    />
+  );
 }

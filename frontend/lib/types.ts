@@ -1,10 +1,35 @@
 export type CustomerType = "b2b" | "b2c";
 
+export type LegalForm =
+  | "UG (haftungsbeschränkt)"
+  | "GmbH"
+  | "Einzelunternehmen"
+  | "Freiberufler"
+  | "GbR";
+
+export const ALL_LEGAL_FORMS: LegalForm[] = [
+  "UG (haftungsbeschränkt)",
+  "GmbH",
+  "Einzelunternehmen",
+  "Freiberufler",
+  "GbR",
+];
+
+export function isCorporation(form?: string | null): boolean {
+  return !form || form === "UG (haftungsbeschränkt)" || form === "GmbH";
+}
+
+export function directorLabel(form?: string | null): string {
+  if (form === "Einzelunternehmen" || form === "Freiberufler") return "Inhaber";
+  if (form === "GbR") return "Gesellschafter";
+  return "Geschäftsführer";
+}
+
 export interface CompanyProfile {
   id: string;
   valid_from: string;
   legal_name: string;
-  legal_form: "UG (haftungsbeschränkt)" | "GmbH";
+  legal_form: LegalForm;
   street: string;
   postal_code: string;
   city: string;
@@ -20,6 +45,9 @@ export interface CompanyProfile {
   email: string | null;
   phone: string | null;
   website: string | null;
+  small_business: boolean;
+  accounting_method: "bilanz" | "euer";
+  vat_cash_accounting: boolean;
   missing_for_invoices: string[];
 }
 
@@ -57,7 +85,7 @@ export interface Product {
   unit_code: string;
   price: string;
   price_basis: "net" | "gross";
-  tax_case: "OUT_DE_19" | "OUT_DE_7";
+  tax_case: "OUT_DE_19" | "OUT_DE_7" | "OUT_KLEINUNTERNEHMER" | "OUT_EU_B2B_SERVICE" | "OUT_EU_B2B_GOODS" | "OUT_DRITTLAND_SERVICE";
   billing: "one_time" | "monthly" | "yearly" | "hourly";
   active: boolean;
   warnings: string[];
@@ -75,12 +103,31 @@ export interface InvoiceLine {
   tax_case: string;
 }
 
+export interface Branch {
+  id: string;
+  code: string;
+  name: string;
+  is_headquarters: boolean;
+  street: string | null;
+  postal_code: string | null;
+  city: string | null;
+  country_code: string;
+  manager_name: string | null;
+  email: string | null;
+  phone: string | null;
+  cost_center: string | null;
+  color: string;
+  notes: string | null;
+  archived_at: string | null;
+}
+
 export interface InvoiceSummary {
   id: string;
   kind: "invoice" | "cancellation";
   status: "draft" | "issued";
   number: string | null;
   customer_id: string;
+  branch_id?: string | null;
   customer_name: string;
   issue_date: string | null;
   due_date: string | null;
@@ -120,6 +167,7 @@ export const UNITS: [string, string][] = [
 export const TAX_CASES: [string, string][] = [
   ["OUT_DE_19", "19 %"],
   ["OUT_DE_7", "7 %"],
+  ["OUT_KLEINUNTERNEHMER", "0 % (§ 19 UStG)"],
   ["OUT_EU_B2B_SERVICE", "EU-Leistung (Reverse Charge)"],
   ["OUT_EU_B2B_GOODS", "ig. Lieferung (EU)"],
   ["OUT_DRITTLAND_SERVICE", "Drittland (nicht steuerbar)"],

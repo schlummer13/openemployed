@@ -111,14 +111,19 @@ async def mark(conn: AsyncConnection, tenant_id: UUID, doc_id: UUID, status: str
                                          content=signed_pdf, document_date=dt.date.today(), actor="system:documenso",  # noqa: DTZ011
                                          source_type="sign_document", source_id=str(doc_id), party=row.counterparty)
     if signed_pdf:
-        emp = await conn.scalar(text("SELECT employee_id FROM sign_documents WHERE id = :id"), {"id": doc_id})
-        if emp:  # Vorlage für einen Mitarbeiter → signiertes Exemplar in die Personalakte
+        meta = (await conn.execute(
+            text("SELECT employee_id, personnel_document_id, title FROM sign_documents WHERE id = :id"), {"id": doc_id})).one()
+        if meta.personnel_document_id:
             from app.services import hr
 
-            title = await conn.scalar(text("SELECT title FROM sign_documents WHERE id = :id"), {"id": doc_id})
-            pid = await hr.upload(conn, tenant_id, emp, {"category": "contract", "title": f"{title} (signiert)",
-                                                        "filename": f"{title}-signiert.pdf".replace("/", "-")[:200],
-                                                        "visible_to_employee": True}, "application/pdf", signed_pdf, "system:documenso")
+            await hr.mark_signature(conn, meta.personnel_document_id, "signed", signed_pdf)
+        elif meta.employee_id:  # Vorlage für einen Mitarbeiter → signiertes Exemplar in die Personalakte
+            from app.services import hr
+
+            pid = await hr.upload(conn, tenant_id, meta.employee_id, {"category": "contract", "title": f"{meta.title} (signiert)",
+                                                                      "filename": f"{meta.title}-signiert.pdf".replace("/", "-")[:200],
+                                                                      "visible_to_employee": True}, "application/pdf", signed_pdf,
+                                  "system:documenso")
             await hr.mark_signature(conn, pid, "signed", signed_pdf)
     await conn.execute(text(
         "UPDATE sign_documents SET status = :s, signed_content = coalesce(:p, signed_content), "

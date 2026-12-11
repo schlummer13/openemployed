@@ -5,6 +5,7 @@ import { useUser } from "@/components/AuthGate";
 import { useFeedback } from "@/components/Feedback";
 import { YearCalendar } from "@/components/YearCalendar";
 import { Alert, Badge, Button, Card, CardHeader, Drawer, Field, Input, PageHeader, PageSkeleton, Select, Stat } from "@/components/ui";
+import { todayBerlin } from "@/lib/dates";
 import { api, HttpError } from "@/lib/http";
 
 interface Item { date: string; name: string; kind: "statutory" | "regional" | "company"; half_day: boolean; weekday: string; on_weekend: boolean }
@@ -86,7 +87,7 @@ export default function FeiertagePage() {
 
   if (error) return <Alert>{error}</Alert>;
   if (!cal) return <PageSkeleton stats={4} rows={6} />;
-  const upcoming = cal.items.find((i) => i.kind !== "regional" && i.date >= new Date().toISOString().slice(0, 10));
+  const upcoming = cal.items.find((i) => i.kind !== "regional" && i.date >= todayBerlin());
 
   return (
     <div className="space-y-6">

@@ -66,11 +66,17 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
   }, []);
   const confirm = useCallback((o: ConfirmOptions | string) => new Promise<boolean>((resolve) => {
     const opts = typeof o === "string" ? fromText(o, false) : o;
-    setDialog({ ...opts, resolve: (v) => resolve(v === true) });
+    setDialog((prev) => {
+      prev?.resolve(false);
+      return { ...opts, resolve: (v) => resolve(v === true) };
+    });
   }), []);
   const prompt = useCallback((o: ConfirmOptions | string) => new Promise<string | null>((resolve) => {
     const opts = typeof o === "string" ? fromText(o, true) : o;
-    setDialog({ ...opts, input: opts.input ?? { label: opts.title }, resolve: (v) => resolve(typeof v === "string" ? v : null) });
+    setDialog((prev) => {
+      prev?.resolve(null);
+      return { ...opts, input: opts.input ?? { label: opts.title }, resolve: (v) => resolve(typeof v === "string" ? v : null) };
+    });
   }), []);
 
   return (

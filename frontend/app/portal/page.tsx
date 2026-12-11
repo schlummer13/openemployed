@@ -85,7 +85,7 @@ export default function PortalPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           {me.employee && <Button onClick={() => setArea("employee")}>Mitarbeiterbereich</Button>}
-          {me.customers.length > 1 && <Button onClick={() => act(async () => { setData(null); setMe({ ...me, customer_id: null }); })}>Kunde wechseln</Button>}
+          {me.customers.length > 1 && <Button onClick={() => { setError(null); setInfo(null); setData(null); setMe({ ...me, customer_id: null }); }}>Kunde wechseln</Button>}
           <Button onClick={() => act(() => publicApi("POST", "/api/portal/logout", { everywhere: false }))}>Abmelden</Button>
         </div>
       </div>

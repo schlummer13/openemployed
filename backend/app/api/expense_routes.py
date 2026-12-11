@@ -85,6 +85,7 @@ class SupplierOut(BaseModel):
 
 class ReceiptIn(In):
     supplier_id: UUID
+    branch_id: UUID | None = None
     file_id: UUID | None = None
     receipt_date: dt.date
     service_date: dt.date | None = None
@@ -116,6 +117,7 @@ class ReceiptOut(BaseModel):
     kind: Literal["expense", "reversal"]
     supplier_id: UUID
     supplier_name: str
+    branch_id: UUID | None = None
     file_id: UUID | None
     receipt_date: dt.date
     service_date: dt.date | None
@@ -220,9 +222,11 @@ async def capture_receipt(request: Request, file_id: UUID, user: CurrentUser) ->
 @router.get("/receipt-files/{file_id}", response_class=Response)
 async def get_receipt_file(request: Request, file_id: UUID, _u: CurrentUser) -> Response:
     row = await run(request, lambda conn: rc.get_file(conn, tenant(), file_id))
+    from app.api.encoding import safe_filename
+
     inline = row["mime_type"] in ("application/pdf", "image/png", "image/jpeg")
     return Response(bytes(row["content"]), media_type=row["mime_type"], headers={
-        "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{row["file_name"]}"',
+        "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{safe_filename(row["file_name"])}"',
         "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; plugin-types application/pdf",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",

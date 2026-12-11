@@ -89,9 +89,37 @@ FIELDS: tuple[Field, ...] = (
     # KI
     Field("ai_provider", "ai", "KI-Anbieter", "select", ("auto", "ollama", "anthropic", "none")),
     Field("ollama_model", "ai", "Lokales Modell", hint="z. B. qwen2.5vl:7b"),
+    # Open Banking / PSD2 (N26, Revolut, Wise, Qonto, 2.500+ EU-Banken ohne FinTS)
+    Field("openbanking_provider", "bank", "Open-Banking-Anbieter (PSD2)", "select", ("enable_banking", "gocardless", "none"),
+          hint="Enable Banking: kostenlos für eigene Konten (N26, Revolut, Wise …); GoCardless: für Bestandskonten"),
+    Field("enable_banking_app_id", "bank", "Enable Banking: Application-ID (UUID)", hint="aus dem Enable-Banking-Kontrollpanel"),
+    Field("enable_banking_private_key", "bank", "Enable Banking: Privater RSA-Schlüssel (PEM)", "secret",
+          hint="PEM-Inhalt (-----BEGIN PRIVATE KEY----- …)"),
+    Field("gocardless_secret_id", "bank", "GoCardless: Secret-ID"),
+    Field("gocardless_secret_key", "bank", "GoCardless: Secret-Key", "secret"),
+    Field("fints_product_id", "bank", "FinTS-Produkt-ID (klassische Banken)",
+          hint="registrierte Produkt-ID der Deutschen Kreditwirtschaft"),
+    # Sozialversicherungswerte (automatischer Abruf)
+    Field("sv_values_url", "payroll", "SV-Werte Quelle (HTTPS-URL)",
+          hint="optional: eigener JSON-Feed oder ITSG/GKV-AG Stammdatendatei-XML"),
 )
 BY_KEY = {f.key: f for f in FIELDS}
 _ENV_DEFAULTS: dict[str, Any] = {}
+_LAST_APPLIED_TS: Any = None
+
+
+async def ensure_fresh(conn: AsyncConnection, tenant_id: UUID) -> bool:
+    """Lädt Einstellungen aus der DB nach, falls ein anderer Worker sie aktualisiert hat."""
+    global _LAST_APPLIED_TS
+    try:
+        latest = await conn.scalar(text("SELECT max(updated_at) FROM app_settings WHERE tenant_id = :t"), {"t": tenant_id})
+        if latest != _LAST_APPLIED_TS:
+            _apply(await _load(conn, tenant_id))
+            _LAST_APPLIED_TS = latest
+            return True
+    except Exception:
+        log.debug("Einstellungs-Refresh übersprungen", exc_info=True)
+    return False
 
 
 def _fernet() -> Any:
@@ -147,6 +175,7 @@ def _public(value: Any, field: Field) -> Any:
 
 
 async def overview(conn: AsyncConnection, tenant_id: UUID) -> dict[str, Any]:
+    await ensure_fresh(conn, tenant_id)
     stored = await _load(conn, tenant_id)
     s = get_settings()
     return {"fields": [{"key": f.key, "group": f.group, "label": f.label, "kind": f.kind, "options": list(f.options), "hint": f.hint,

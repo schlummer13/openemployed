@@ -6,15 +6,24 @@ import { Badge, Button, Card, CardHeader, Empty, Field, Input, Select } from "./
 import { formatEuro, toApiDecimal } from "@/lib/api";
 import { api, formatDate, HttpError } from "@/lib/http";
 
-interface Prepay { id: string; tax: "kst" | "gewst" | "ust_svz"; due_date: string; amount: string; soli: string; paid_on: string | null }
+interface Prepay { id: string; tax: "kst" | "est" | "gewst" | "ust_svz"; due_date: string; amount: string; soli: string; paid_on: string | null }
 interface PrepayData { items: Prepay[]; vat_extension: boolean; vat_filing: string; svz_proposal: { basis: string; amount: string } | null }
-const TAX: Record<string, string> = { kst: "Körperschaftsteuer", gewst: "Gewerbesteuer", ust_svz: "USt-Sondervorauszahlung" };
+const TAX: Record<string, string> = {
+  kst: "Körperschaftsteuer",
+  est: "Einkommensteuer",
+  gewst: "Gewerbesteuer",
+  ust_svz: "USt-Sondervorauszahlung",
+};
 const isoDate = (de: string) => { const m = de.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/); return m ? `${m[3]}-${m[2]!.padStart(2, "0")}-${m[1]!.padStart(2, "0")}` : null; };
 
-/** Vorauszahlungen laut Bescheid (KSt/GewSt) und Dauerfristverlängerung mit Sondervorauszahlung. */
-export function Prepayments({ year }: { year: number }) {
+/** Vorauszahlungen laut Bescheid (KSt/ESt/GewSt) und Dauerfristverlängerung mit Sondervorauszahlung. */
+export function Prepayments({ year, legalForm, smallBusiness }: { year: number; legalForm?: string; smallBusiness?: boolean }) {
+  const isCorp = !legalForm || legalForm === "UG (haftungsbeschränkt)" || legalForm === "GmbH";
+  const hasGewSt = legalForm !== "Freiberufler";
+  const defaultTax = isCorp ? "kst" : "est";
   const [data, setData] = useState<PrepayData | null>(null);
-  const [form, setForm] = useState({ tax: "kst", quarterly: "", soli: "" });
+  const [form, setForm] = useState({ tax: defaultTax, quarterly: "", soli: "" });
+  useEffect(() => { setForm((f) => ({ ...f, tax: isCorp ? "kst" : "est" })); }, [isCorp]);
   const { toast, prompt, confirm } = useFeedback();
   const load = useCallback(() => { void api<PrepayData>("GET", `/api/reports/prepayments/${year}`).then(setData); }, [year]);
   useEffect(load, [load]);
@@ -25,20 +34,27 @@ export function Prepayments({ year }: { year: number }) {
     <Card>
       <CardHeader title={`Vorauszahlungen ${year}`} description={`Laut Vorauszahlungsbescheid – erscheinen im Steuerkalender und in der Liquiditätsvorschau. Offen: ${formatEuro(open)}`} />
       <div className="mb-4 flex flex-wrap items-end gap-2">
-        <Field label="Steuer" className="w-40"><Select value={form.tax} onChange={(e) => setForm({ ...form, tax: e.target.value })}><option value="kst">Körperschaftsteuer</option><option value="gewst">Gewerbesteuer</option></Select></Field>
+        <Field label="Steuer" className="w-44">
+          <Select value={form.tax} onChange={(e) => setForm({ ...form, tax: e.target.value })}>
+            {isCorp ? <option value="kst">Körperschaftsteuer</option> : <option value="est">Einkommensteuer</option>}
+            {hasGewSt && <option value="gewst">Gewerbesteuer</option>}
+          </Select>
+        </Field>
         <Field label="je Quartal (€)" className="w-32"><Input inputMode="decimal" value={form.quarterly} onChange={(e) => setForm({ ...form, quarterly: e.target.value })} /></Field>
-        {form.tax === "kst" && <Field label="Soli je Quartal" className="w-28"><Input inputMode="decimal" value={form.soli} onChange={(e) => setForm({ ...form, soli: e.target.value })} /></Field>}
+        {(form.tax === "kst" || form.tax === "est") && <Field label="Soli je Quartal" className="w-28"><Input inputMode="decimal" value={form.soli} onChange={(e) => setForm({ ...form, soli: e.target.value })} /></Field>}
         <Button onClick={() => void act(() => api("PUT", "/api/reports/prepayments/schedule", { tax: form.tax, year, quarterly: toApiDecimal(form.quarterly || "0"), soli: toApiDecimal(form.soli || "0") }), "Termine übernommen.")}>Übernehmen</Button>
       </div>
-      <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg bg-slate-50 px-3 py-2 text-sm dark:bg-white/[0.03]">
-        <label className="flex items-center gap-2"><input type="checkbox" checked={data.vat_extension} onChange={(e) => void act(() => api("PUT", "/api/reports/vat-extension", { enabled: e.target.checked }), e.target.checked ? "Dauerfristverlängerung aktiv." : "Dauerfristverlängerung aus.")} />Dauerfristverlängerung (USt einen Monat später)</label>
-        {data.svz_proposal && (
-          <Button className="!h-7 !text-xs" onClick={async () => {
-            if (await confirm({ title: `Sondervorauszahlung ${year}: ${formatEuro(data.svz_proposal!.amount)}`, confirmLabel: "Übernehmen", message: `1/11 der Vorauszahlungen ${year - 1} (${formatEuro(data.svz_proposal!.basis)}). Fällig zum 10.02.; wird in der Dezember-Voranmeldung (Kz 39) angerechnet.` }))
-              void act(() => api("PUT", "/api/reports/prepayments/svz", { year, amount: data.svz_proposal!.amount }), "Sondervorauszahlung erfasst.");
-          }}>Sondervorauszahlung {formatEuro(data.svz_proposal.amount)} übernehmen</Button>
-        )}
-      </div>
+      {!smallBusiness && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg bg-slate-50 px-3 py-2 text-sm dark:bg-white/[0.03]">
+          <label className="flex items-center gap-2"><input type="checkbox" checked={data.vat_extension} onChange={(e) => void act(() => api("PUT", "/api/reports/vat-extension", { enabled: e.target.checked }), e.target.checked ? "Dauerfristverlängerung aktiv." : "Dauerfristverlängerung aus.")} />Dauerfristverlängerung (USt einen Monat später)</label>
+          {data.svz_proposal && (
+            <Button className="!h-7 !text-xs" onClick={async () => {
+              if (await confirm({ title: `Sondervorauszahlung ${year}: ${formatEuro(data.svz_proposal!.amount)}`, confirmLabel: "Übernehmen", message: `1/11 der Vorauszahlungen ${year - 1} (${formatEuro(data.svz_proposal!.basis)}). Fällig zum 10.02.; wird in der Dezember-Voranmeldung (Kz 39) angerechnet.` }))
+                void act(() => api("PUT", "/api/reports/prepayments/svz", { year, amount: data.svz_proposal!.amount }), "Sondervorauszahlung erfasst.");
+            }}>Sondervorauszahlung {formatEuro(data.svz_proposal.amount)} übernehmen</Button>
+          )}
+        </div>
+      )}
       {data.items.length === 0 ? <Empty>Keine Vorauszahlungen festgesetzt.</Empty> : (
         <ul className="divide-y divide-slate-100 text-sm dark:divide-white/5">
           {data.items.map((i) => (

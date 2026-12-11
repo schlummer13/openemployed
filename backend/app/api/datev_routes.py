@@ -69,6 +69,8 @@ async def save_settings(request: Request, data: SettingsIn, user: CurrentUser) -
 
 @router.post("/export")
 async def export(request: Request, data: ExportIn, user: CurrentUser) -> Response:
+    if data.final and not user.can("accounting", "write"):
+        raise HTTPException(status_code=403, detail="Finaler DATEV-Export (Festschreibung) erfordert Buchhaltungs-Schreibrechte")
     ledger = request.app.state.ledger
     result = await run(request, _guard(lambda conn: dv.export(conn, ledger, tenant(), data.period_from, data.period_to,
                                                                final=data.final, actor=user.email)))
@@ -80,10 +82,10 @@ async def export(request: Request, data: ExportIn, user: CurrentUser) -> Respons
 
 @router.post("/check")
 async def check(request: Request, data: ExportIn, _u: CurrentUser) -> Any:
-    """Vorabprüfung ohne Datei: Anzahl Buchungen und offene Probleme."""
+    """Vorabprüfung ohne Datei und ohne Datenbank-Änderungen: Anzahl Buchungen und offene Probleme."""
     async def fn(conn: Any) -> Any:
         settings = await dv.get_settings(conn, tenant())
-        bookings, problems, _ = await dv.collect(conn, tenant(), data.period_from, data.period_to, settings)
+        bookings, problems, _ = await dv.collect(conn, tenant(), data.period_from, data.period_to, settings, persist_creditors=False)
         return {"bookings": len(bookings), "problems": problems,
                 "total": sum((b.amount for b in bookings if b.item_type == "invoice"), start=0)}
     return jsonable_encoder(to_ledger_payload(await run(request, _guard(fn))))

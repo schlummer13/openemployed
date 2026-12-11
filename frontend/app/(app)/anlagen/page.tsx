@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useFeedback } from "@/components/Feedback";
 import { Alert, Badge, Button, Card, Drawer, Empty, Field, Input, PageHeader, PageSkeleton, Select, Stat, Table, Textarea } from "@/components/ui";
 import { formatEuro, toApiDecimal } from "@/lib/api";
+import { todayBerlin } from "@/lib/dates";
 import { api, formatDate, HttpError } from "@/lib/http";
 
 type Method = "linear" | "digital_full" | "pool" | "gwg";
@@ -48,7 +49,7 @@ export default function AssetsPage() {
     const cost = c ? Number(c.net_amount) : 0;
     const account = c?.expense_account ?? data?.accounts.find((a) => a.number === "0690" || a.number === "0490")?.number ?? data?.accounts[0]?.number ?? "";
     return { id: null, name: c?.description ?? "", account, asset_class: "other", method: c ? suggestMethod(cost, "other") : "linear",
-      acquisition_date: c?.receipt_date ?? new Date().toISOString().slice(0, 10), cost: c ? c.net_amount.replace(".", ",") : "",
+      acquisition_date: c?.receipt_date ?? todayBerlin(), cost: c ? c.net_amount.replace(".", ",") : "",
       useful_life_months: String(data?.useful_life.other ?? 60), receipt_id: c?.id ?? null, disposal_date: "", disposal_note: "", notes: "", locked: false };
   };
   const setClass = (cls: AssetClass) => form && setForm({ ...form, asset_class: cls, useful_life_months: form.locked ? form.useful_life_months : String(data?.useful_life[cls] ?? 60),

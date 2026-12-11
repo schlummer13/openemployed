@@ -20,11 +20,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.domain.payroll import (
-    MIDIJOB_UPPER_2026,
-    MINIJOB_LIMIT_2026,
-    MINIMUM_WAGE_2026,
     PARAMS_2026,
     PERSON_GROUPS,
+    PayrollParams,
     Payslip,
     TaxProfile,
     contribution_group_key,
@@ -32,6 +30,8 @@ from app.domain.payroll import (
     payslip,
 )
 from app.services import audit
+from app.services import sv_parameters as svp
+from app.services.invoices import today_berlin
 from app.services.masterdata import ConflictError, NotFoundError
 
 D = Decimal
@@ -46,6 +46,7 @@ EMPLOYEE_FIELDS = (
     "rv_exempt", "iban", "account_holder", "portal_enabled", "notes", "work_days", "vacation_carryover",
     "time_account_start", "overtime_rule", "overtime_cap_hours", "tax_factor", "tax_allowance_month", "tax_addition_month",
     "activity_key", "nationality", "birth_name", "birth_place", "car_list_price", "car_distance_km", "car_kind", "car_copayment",
+    "branch_id",
 )
 SELF_SERVICE_FIELDS = ("phone", "street", "postal_code", "city", "iban", "account_holder")
 SLIP_COLUMNS = ("id, run_id, employee_id, shareholder_id, name, employment_type, hours, gross, lst, solz, church, rv_ee, av_ee, "
@@ -68,7 +69,7 @@ def period_bounds(period: str) -> tuple[dt.date, dt.date]:
 
 # ───────────────────────── Mitarbeiterstamm ─────────────────────────
 
-def _check(data: dict[str, Any]) -> list[str]:
+def _check(data: dict[str, Any], params: PayrollParams = PARAMS_2026) -> list[str]:
     """Plausibilitätsprüfung; Rückgabe = Hinweise (keine Fehler)."""
     hints: list[str] = []
     if data["salary_type"] == "monthly" and data.get("gross_month") is None:
@@ -77,19 +78,19 @@ def _check(data: dict[str, Any]) -> list[str]:
         raise ConflictError("Stundenlohn fehlt")
     if data.get("exit_date") and data["exit_date"] < data["entry_date"]:
         raise ConflictError("Austritt liegt vor dem Eintritt")
-    if data["salary_type"] == "hourly" and D(data["hourly_rate"]) < MINIMUM_WAGE_2026:
-        raise ConflictError(f"Stundenlohn unter dem gesetzlichen Mindestlohn ({MINIMUM_WAGE_2026} €)")
+    if data["salary_type"] == "hourly" and D(data["hourly_rate"]) < params.minimum_wage:
+        raise ConflictError(f"Stundenlohn unter dem gesetzlichen Mindestlohn ({params.minimum_wage} €)")
     if data["salary_type"] == "monthly" and data.get("weekly_hours"):
         per_hour = D(data["gross_month"]) / (D(data["weekly_hours"]) * WEEKS_PER_MONTH)
-        if per_hour < MINIMUM_WAGE_2026:
-            raise ConflictError(f"Gehalt entspricht {_cent(per_hour)} €/Std. – unter dem Mindestlohn ({MINIMUM_WAGE_2026} €)")
+        if per_hour < params.minimum_wage:
+            raise ConflictError(f"Gehalt entspricht {_cent(per_hour)} €/Std. – unter dem Mindestlohn ({params.minimum_wage} €)")
     if data["employment_type"] == "minijob":
         expected = _expected_gross(data)
-        if expected is not None and expected > MINIJOB_LIMIT_2026:
-            raise ConflictError(f"Minijob über der Geringfügigkeitsgrenze ({MINIJOB_LIMIT_2026} €/Monat)")
+        if expected is not None and expected > params.minijob_limit:
+            raise ConflictError(f"Minijob über der Geringfügigkeitsgrenze ({params.minijob_limit} €/Monat)")
     if data["employment_type"] == "regular":
         expected = _expected_gross(data)
-        if expected is not None and MINIJOB_LIMIT_2026 < expected <= MIDIJOB_UPPER_2026:
+        if expected is not None and params.minijob_limit < expected <= params.midijob_upper:
             hints.append("Übergangsbereich (Midijob): reduzierte AN-Beiträge nach § 20a SGB IV werden automatisch berechnet")
     if data.get("portal_enabled") and not data.get("email"):
         raise ConflictError("Für den Mitarbeiter-Zugang wird eine E-Mail-Adresse benötigt")
@@ -111,6 +112,7 @@ def _expected_gross(data: dict[str, Any]) -> D | None:
 
 
 async def list_employees(conn: AsyncConnection, tenant_id: UUID, *, archived: bool = False) -> list[dict[str, Any]]:
+    sv_params = await svp.get_for_year(conn, today_berlin().year)
     rows = await conn.execute(text(
         f"SELECT id, number, {', '.join(EMPLOYEE_FIELDS)}, archived_at, updated_at FROM employees WHERE tenant_id = :t "
         f"AND (archived_at IS {'NOT ' if archived else ''}NULL) ORDER BY last_name, first_name"), {"t": tenant_id})
@@ -118,7 +120,7 @@ async def list_employees(conn: AsyncConnection, tenant_id: UUID, *, archived: bo
     for r in rows.mappings():
         item = dict(r)
         try:
-            item["hints"] = _check(dict(r))
+            item["hints"] = _check(dict(r), sv_params)
         except ConflictError as exc:
             item["hints"] = [str(exc)]
         out.append(item)
@@ -136,12 +138,16 @@ async def get_employee(conn: AsyncConnection, tenant_id: UUID, employee_id: UUID
 
 async def save_employee(conn: AsyncConnection, tenant_id: UUID, data: dict[str, Any], actor: str,
                         employee_id: UUID | None = None) -> tuple[UUID, list[str]]:
+    from app.services.branches import verify_branch
+
     data = {k: data.get(k) for k in EMPLOYEE_FIELDS}
+    await verify_branch(conn, tenant_id, data.get("branch_id"))
     if data.get("email"):
         data["email"] = data["email"].strip().lower()
     if data.get("iban"):
         data["iban"] = data["iban"].replace(" ", "").upper()
-    hints = _check(data)
+    sv_params = await svp.get_for_year(conn, today_berlin().year)
+    hints = _check(data, sv_params)
     if data.get("email"):
         dup = await conn.scalar(text("SELECT 1 FROM employees WHERE tenant_id = :t AND email = :e AND archived_at IS NULL "
                                      "AND id IS DISTINCT FROM :id"), {"t": tenant_id, "e": data["email"], "id": employee_id})
@@ -213,7 +219,8 @@ def _employee_gross(e: dict[str, Any], first: dt.date, last: dt.date, hours: D |
     return gross, None, notes
 
 
-def legal_details(e: dict[str, Any], gross: D, hours: D | None, first: dt.date, last: dt.date) -> dict[str, Any]:
+def legal_details(e: dict[str, Any], gross: D, hours: D | None, first: dt.date, last: dt.date,
+                  params: PayrollParams = PARAMS_2026) -> dict[str, Any]:
     """Pflichtangaben der Entgeltbescheinigung (§ 108 Abs. 3 GewO, EBV) – zum Abrechnungszeitpunkt festgehalten."""
     kind = e["employment_type"]
     start = max(first, e["entry_date"])
@@ -221,12 +228,12 @@ def legal_details(e: dict[str, Any], gross: D, hours: D | None, first: dt.date, 
     days = (end - start).days + 1
     full_month = days == (last - first).days + 1
     sv_days = 30 if full_month else min(30, days)
-    midi = midijob_bases(gross) if kind == "regular" else None
+    midi = midijob_bases(gross, params) if kind == "regular" else None
     if kind == "minijob":
         sv_rv = sv_kv = gross
     else:
-        sv_rv = midi.total_base if midi else min(gross, PARAMS_2026.bbg_rv_month)
-        sv_kv = (midi.total_base if midi else min(gross, PARAMS_2026.bbg_kv_month)) if kind != "werkstudent" else ZERO
+        sv_rv = midi.total_base if midi else min(gross, params.bbg_rv_month)
+        sv_kv = (midi.total_base if midi else min(gross, params.bbg_kv_month)) if kind != "werkstudent" else ZERO
     lines: list[dict[str, Any]]
     if e["salary_type"] == "hourly":
         lines = [{"label": "Stundenlohn", "quantity": str(hours or ZERO), "unit": "Std.", "rate": str(e["hourly_rate"]),
@@ -265,7 +272,8 @@ async def _active_employees(conn: AsyncConnection, tenant_id: UUID, first: dt.da
     return [dict(r) for r in rows.mappings()]
 
 
-async def _shareholder_slips(conn: AsyncConnection, tenant_id: UUID, first: dt.date) -> list[dict[str, Any]]:
+async def _shareholder_slips(conn: AsyncConnection, tenant_id: UUID, first: dt.date,
+                             sv_params: PayrollParams = PARAMS_2026) -> list[dict[str, Any]]:
     """Gesellschafter-Geschäftsführer mit hinterlegtem Gehalt (Stammdaten → Gehälter)."""
     from app.services.team import tax_profile, to_profile
 
@@ -280,7 +288,8 @@ async def _shareholder_slips(conn: AsyncConnection, tenant_id: UUID, first: dt.d
         profile = to_profile(prof) if prof else TaxProfile(tax_class=r["tax_class"], church_tax=r["church_tax"],
                                                            children_under_25=0 if r["childless"] else 1)
         sv_free = r["sv_status"] == "frei"
-        p = payslip(D(r["gross_month"]), "regular", profile=profile, salaries_per_year=r["salaries_per_year"], sv_free=sv_free)
+        p = payslip(D(r["gross_month"]), "regular", profile=profile, salaries_per_year=r["salaries_per_year"],
+                    sv_free=sv_free, p=sv_params)
         notes = list(p.notes) + (["SV-frei (beherrschende/r Gesellschafter-Geschäftsführer/in)"] if r["sv_status"] == "frei" else [])
         out.append({"shareholder_id": r["id"], "employee_id": None, "name": r["name"], "employment_type": "shareholder",
                     "hours": None, "iban": r["iban"], **_slip_row(p),
@@ -288,8 +297,8 @@ async def _shareholder_slips(conn: AsyncConnection, tenant_id: UUID, first: dt.d
                                 "pkv_premium": str(p.pkv_premium), "tax_gross": str(p.gross), "sv_days": 0 if sv_free else 30,
                                 "tax_days": (first.replace(day=calendar.monthrange(first.year, first.month)[1]) - first).days + 1,
                                 "contribution_group": "0000" if sv_free else "1111", "child_allowances": str(profile.child_allowances),
-                                "sv_gross_rv": "0" if sv_free else str(min(p.gross, PARAMS_2026.bbg_rv_month)),
-                                "sv_gross_kv": "0" if sv_free else str(min(p.gross, PARAMS_2026.bbg_kv_month)),
+                                "sv_gross_rv": "0" if sv_free else str(min(p.gross, sv_params.bbg_rv_month)),
+                                "sv_gross_kv": "0" if sv_free else str(min(p.gross, sv_params.bbg_kv_month)),
                                 "lines": [{"label": "Geschäftsführergehalt", "quantity": None, "unit": None, "rate": str(r["gross_month"]),
                                            "amount": str(p.gross), "kind": "laufend"}]}})
     return out
@@ -355,6 +364,7 @@ async def calculate(conn: AsyncConnection, tenant_id: UUID, period: str, hours: 
     from app.services.attendance import month_hours
 
     first, last = period_bounds(period)
+    sv_params = await svp.get_for_year(conn, first.year)
     hours = hours or {}
     clocked = await month_hours(conn, tenant_id, period)
     items = await _items(conn, tenant_id, period)
@@ -410,11 +420,11 @@ async def calculate(conn: AsyncConnection, tenant_id: UUID, period: str, hours: 
         months_left = 12 - first.month + 1
         annual_regular = ctx["regular"] + regular * months_left
         months_employed = ctx["months"] + 1
-        sv_room = (max(D(0), PARAMS_2026.bbg_rv_month * months_employed - ctx["sv_rv"] - min(regular, PARAMS_2026.bbg_rv_month)),
-                   max(D(0), PARAMS_2026.bbg_kv_month * months_employed - ctx["sv_kv"] - min(regular, PARAMS_2026.bbg_kv_month)))
+        sv_room = (max(D(0), sv_params.bbg_rv_month * months_employed - ctx["sv_rv"] - min(regular, sv_params.bbg_rv_month)),
+                   max(D(0), sv_params.bbg_kv_month * months_employed - ctx["sv_kv"] - min(regular, sv_params.bbg_kv_month)))
         kwargs = {"profile": employee_profile(e), "salaries_per_year": e["salaries_per_year"], "rv_exempt": e["rv_exempt"],
-                  "one_time": one_time, "benefits": benefits, "annual_regular": annual_regular, "prior_one_time": ctx["one_time"],
-                  "sv_room": sv_room}
+                  "p": sv_params, "one_time": one_time, "benefits": benefits, "annual_regular": annual_regular,
+                  "prior_one_time": ctx["one_time"], "sv_room": sv_room}
         try:
             p = payslip(gross + regular_extra, e["employment_type"], tax_free=tax_free, deductions=deductions, **kwargs)
             if eff.maternity_days:
@@ -445,7 +455,7 @@ async def calculate(conn: AsyncConnection, tenant_id: UUID, period: str, hours: 
                 p = payslip(gross + regular_extra, e["employment_type"], tax_free=tax_free, deductions=deductions, **kwargs)
         except ValueError as exc:
             raise ConflictError(f"{name}: {exc}") from exc
-        legal = legal_details(e, gross, h, first, last)
+        legal = legal_details(e, gross, h, first, last, sv_params)
         legal["lines"] = legal["lines"] + lines_extra
         legal["sv_gross_rv"] = str(p.sv_base_rv)
         legal["sv_gross_kv"] = str(p.sv_base_kv)
@@ -460,7 +470,7 @@ async def calculate(conn: AsyncConnection, tenant_id: UUID, period: str, hours: 
                                   "health_insurer": e["health_insurer"], **legal, "one_time": str(p.one_time), "benefits": str(p.benefits),
                                   "tax_free": str(p.tax_free), "deductions": str(p.deductions), "garnishments": garn_rows,
                                   "sv_reports": [list(r) for r in eff.reports], "month_days": month_days}})
-    slips += await _shareholder_slips(conn, tenant_id, first)
+    slips += await _shareholder_slips(conn, tenant_id, first, sv_params)
     return slips
 
 
@@ -594,9 +604,40 @@ async def approve_run(conn: AsyncConnection, ledger: Any, tenant_id: UUID, perio
         raise ConflictError(f"Stunden fehlen für: {', '.join(missing)}")
     chart = await chart_of(conn, tenant_id)
     _, last = period_bounds(period)
-    entry = await post(conn, ledger, tenant_id, chart=chart, entry_date=last, description=f"Lohn und Gehalt {last:%m/%Y}",
-                       document_ref=f"LOHN-{period}", source_type="payroll", source_id=run["id"],
-                       lines=journal_lines(chart, run["payslips"]), method="rule", actor=actor)
+    # F1: Lohnbuchung pro Niederlassung aufteilen, damit die Standort-BWA exakte Personalkosten zeigt
+    emp_branches = {
+        r[0]: r[1]
+        for r in await conn.execute(text("SELECT id, branch_id FROM employees WHERE tenant_id = :t"), {"t": tenant_id})
+    }
+    branch_names = {
+        r[0]: str(r[1])
+        for r in await conn.execute(text("SELECT id, name FROM branches WHERE tenant_id = :t"), {"t": tenant_id})
+    }
+    grouped: dict[UUID | None, list[dict[str, Any]]] = {}
+    for slip in run["payslips"]:
+        bid = emp_branches.get(slip.get("employee_id"))
+        grouped.setdefault(bid, []).append(slip)
+
+    entry: UUID | None = None
+    if len(grouped) <= 1:
+        only_bid = next(iter(grouped), None)
+        entry = await post(
+            conn, ledger, tenant_id, chart=chart, entry_date=last, description=f"Lohn und Gehalt {last:%m/%Y}",
+            document_ref=f"LOHN-{period}", source_type="payroll", source_id=run["id"],
+            lines=journal_lines(chart, run["payslips"]), method="rule", actor=actor, branch_id=only_bid,
+        )
+    else:
+        for idx, (bid, slips) in enumerate(sorted(grouped.items(), key=lambda kv: str(kv[0] or ""))):
+            b_label = f" ({branch_names.get(bid, 'Niederlassung')})" if bid else " (Zentrale)"
+            src_id = run["id"] if idx == 0 else uuid.uuid5(PAYROLL_NS, f"{run['id']}:branch:{bid}")
+            eid = await post(
+                conn, ledger, tenant_id, chart=chart, entry_date=last,
+                description=f"Lohn und Gehalt {last:%m/%Y}{b_label}",
+                document_ref=f"LOHN-{period}", source_type="payroll", source_id=src_id,
+                lines=journal_lines(chart, slips), method="rule", actor=actor, branch_id=bid,
+            )
+            if entry is None:
+                entry = eid
     # Status zuletzt setzen: danach greift der Unveränderlichkeits-Trigger auf den Abrechnungen
     await conn.execute(text("UPDATE payroll_runs SET status = 'approved', journal_entry_id = :e, approved_by = :a, approved_at = now() "
                             "WHERE id = :r"), {"e": entry, "a": actor, "r": run["id"]})

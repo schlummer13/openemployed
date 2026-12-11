@@ -5,7 +5,7 @@ import { useFeedback } from "@/components/Feedback";
 import { Alert, Badge, Button, Card, Drawer, Empty, Field, Input, PageHeader, PageSkeleton, Select, Table, Textarea } from "@/components/ui";
 import { formatEuro, toApiDecimal } from "@/lib/api";
 import { api, HttpError } from "@/lib/http";
-import { BILLING, TAX_CASES, UNITS, unitLabel, type Product, type ProductInput } from "@/lib/types";
+import { BILLING, TAX_CASES, UNITS, unitLabel, type CompanyProfile, type Product, type ProductInput } from "@/lib/types";
 
 const EMPTY: ProductInput = {
   sku: "",
@@ -25,6 +25,7 @@ function toGermanDecimal(v: string): string {
 
 export default function ProductsPage() {
   const [products, setProducts] = useState<Product[]>([]);
+  const [smallBusiness, setSmallBusiness] = useState(false);
   const [showInactive, setShowInactive] = useState(false);
   const [editing, setEditing] = useState<{ id: string | null; data: ProductInput } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -39,6 +40,11 @@ export default function ProductsPage() {
       .catch((e: unknown) => setError(e instanceof HttpError ? e.message : "Laden fehlgeschlagen"));
   }, [showInactive]);
   useEffect(load, [load]);
+  useEffect(() => {
+    void api<CompanyProfile | null>("GET", "/api/company-profile")
+      .then((p) => { if (p?.small_business) setSmallBusiness(true); })
+      .catch(() => undefined);
+  }, []);
 
   const set = <K extends keyof ProductInput>(k: K, v: ProductInput[K]) =>
     setEditing((e) => (e ? { ...e, data: { ...e.data, [k]: v } } : e));
@@ -74,7 +80,7 @@ export default function ProductsPage() {
         actions={
           <>
             <Button onClick={() => setShowInactive((s) => !s)}>{showInactive ? "Inaktive ausblenden" : "Inaktive zeigen"}</Button>
-            <Button variant="primary" onClick={() => { setWarnings([]); setEditing({ id: null, data: { ...EMPTY } }); }}>+ Produkt</Button>
+            <Button variant="primary" onClick={() => { setWarnings([]); setEditing({ id: null, data: { ...EMPTY, tax_case: smallBusiness ? "OUT_KLEINUNTERNEHMER" : "OUT_DE_19" } }); }}>+ Produkt</Button>
           </>
         }
       />
@@ -156,7 +162,7 @@ export default function ProductsPage() {
                 <td className="py-2 text-right tabular">
                   {formatEuro(p.price)} <span className="text-xs text-slate-500">{p.price_basis === "net" ? "netto" : "brutto"}</span>
                 </td>
-                <td className="py-2">{p.tax_case === "OUT_DE_7" ? "7 %" : "19 %"}</td>
+                <td className="py-2">{TAX_CASES.find(([v]) => v === p.tax_case)?.[1] ?? p.tax_case}</td>
                 <td className="py-2 text-right">
                   <Button onClick={() => { setWarnings([]); setEditing({ id: p.id, data: { ...p, price: toGermanDecimal(p.price) } }); }}>Bearbeiten</Button>
                 </td>

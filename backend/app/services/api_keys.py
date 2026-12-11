@@ -31,10 +31,10 @@ async def resolve(engine: AsyncEngine, key: str) -> User | None:
         row = (await conn.execute(text(
             "UPDATE api_keys SET last_used_at = now() WHERE key_hash = :h AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > "
             "now()) "
-            "RETURNING id, name, role"), {"h": _hash(key)})).one_or_none()
+            "RETURNING id, tenant_id, name, role"), {"h": _hash(key)})).one_or_none()
     if row is None:
         return None
-    return User(id=row.id, email=f"api:{row.name}", name=row.name, picture=None, role=row.role, via_api_key=True)
+    return User(id=row.id, email=f"api:{row.name}", name=row.name, picture=None, role=row.role, via_api_key=True, tenant_id=row.tenant_id)
 
 
 async def list_keys(conn: AsyncConnection, tenant_id: UUID) -> list[dict[str, Any]]:

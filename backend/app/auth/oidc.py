@@ -6,6 +6,7 @@ ID-Token werden gegen die JWKS des Anbieters geprüft (RS256/RS384/RS512/ES256),
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import time
 from dataclasses import dataclass
@@ -42,9 +43,16 @@ class OidcClient:
         self._timeout = timeout
 
     async def _get_json(self, url: str, ttl: float = 3600) -> dict[str, Any]:
+        from app.services.masterdata import ConflictError
+        from app.services.webhooks import check_target
+
         hit = self._cache.get(url)
         if hit and hit[0] > time.time():
             return hit[1]
+        try:
+            await check_target(url)
+        except ConflictError as exc:
+            raise AuthError("provider_unavailable", str(exc)) from exc
         async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
             r = await client.get(url)
         if r.status_code != 200:
@@ -55,9 +63,11 @@ class OidcClient:
 
     async def metadata(self) -> dict[str, Any]:
         meta = await self._get_json(self.cfg.discovery_url)
-        for key in ("authorization_endpoint", "token_endpoint", "jwks_uri", "issuer"):
-            if not str(meta.get(key, "")).startswith("https://") and key != "issuer":
+        for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
+            if not str(meta.get(key, "")).startswith("https://"):
                 raise AuthError("provider_unavailable", f"Discovery ohne {key} (https erforderlich)")
+        if not str(meta.get("issuer", "")).strip():
+            raise AuthError("provider_unavailable", "Discovery ohne issuer")
         return meta
 
     async def authorization_url(self, *, state: str, nonce: str, code_challenge: str) -> str:
@@ -68,8 +78,15 @@ class OidcClient:
         return f"{meta['authorization_endpoint']}?{urlencode(params)}"
 
     async def exchange_code(self, code: str, verifier: str) -> str:
+        from app.services.masterdata import ConflictError
+        from app.services.webhooks import check_target
+
         meta = await self.metadata()
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        try:
+            await check_target(meta["token_endpoint"])
+        except ConflictError as exc:
+            raise AuthError("provider_unavailable", str(exc)) from exc
+        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
             r = await client.post(meta["token_endpoint"], data={
                 "grant_type": "authorization_code", "code": code, "redirect_uri": self.cfg.redirect_uri, "client_id": self.cfg.client_id,
                 "client_secret": self.cfg.client_secret, "code_verifier": verifier})
@@ -108,7 +125,7 @@ class OidcClient:
             raise AuthError("invalid_token", "Zielgruppe stimmt nicht")
         if float(claims.get("exp", 0)) < now - 30 or float(claims.get("iat", now)) > now + 300:
             raise AuthError("invalid_token", "Token abgelaufen")
-        if claims.get("nonce") != nonce:
+        if not isinstance(claims.get("nonce"), str) or not hmac.compare_digest(claims["nonce"], nonce):
             raise AuthError("invalid_token", "Nonce stimmt nicht")
         return claims
 
@@ -142,7 +159,7 @@ def identity_from_claims(provider: str, claims: dict[str, Any], allowed_domain: 
     email = str(claims.get("email") or claims.get("preferred_username") or claims.get("upn") or "").strip().lower()
     if "@" not in email:
         raise AuthError("no_email", "Der Anbieter liefert keine E-Mail-Adresse")
-    if provider == "oidc" and claims.get("email_verified") is False:
+    if provider == "oidc" and claims.get("email_verified") is not True:
         raise AuthError("email_unverified", "E-Mail-Adresse beim Anbieter nicht bestätigt")
     if allowed_domain and not email.endswith("@" + allowed_domain):
         raise AuthError("wrong_domain", f"Nur Adressen @{allowed_domain}")

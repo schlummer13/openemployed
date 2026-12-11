@@ -14,7 +14,7 @@ from tests.test_invoices_pg import Env, env, setup_basics  # noqa: F401
 from tests.test_signatures_pg import FakeDocumenso, webhook_headers
 
 pytestmark = pytest.mark.skipif(not ADMIN_URL, reason="BACKEND_TEST_ADMIN_URL nicht gesetzt")
-SIGNED = render_plain_pdf("<h1>signiert</h1>")
+SIGNED = render_plain_pdf("<h1>signiert</h1>") if ADMIN_URL else b"%PDF-1.4\n%%EOF\n"
 
 
 class SyncingDocumenso(FakeDocumenso):

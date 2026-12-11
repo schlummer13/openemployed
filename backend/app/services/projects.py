@@ -17,7 +17,7 @@ DEFAULT_COLUMNS = [("Backlog", False), ("Zu erledigen", False), ("In Arbeit", Fa
 
 async def list_projects(conn: AsyncConnection, tenant_id: UUID) -> list[dict[str, Any]]:
     result = await conn.execute(text(
-        "SELECT p.id, p.name, p.description, p.customer_id, p.color, p.hourly_rate, "
+        "SELECT p.id, p.name, p.description, p.customer_id, p.branch_id, p.color, p.hourly_rate, "
         "count(t.id) AS task_count, count(t.id) FILTER (WHERE t.completed_at IS NOT NULL) AS done_count "
         "FROM projects p LEFT JOIN tasks t ON t.project_id = p.id WHERE p.tenant_id = :t AND p.archived_at IS NULL "
         "GROUP BY p.id ORDER BY p.created_at"), {"t": tenant_id})
@@ -25,9 +25,13 @@ async def list_projects(conn: AsyncConnection, tenant_id: UUID) -> list[dict[str
 
 
 async def create_project(conn: AsyncConnection, tenant_id: UUID, data: dict[str, Any], actor: str) -> UUID:
+    from app.services.branches import verify_branch
+
+    await verify_branch(conn, tenant_id, data.get("branch_id"))
+    payload = {"branch_id": None} | data
     pid: UUID = await conn.scalar(text(
-        "INSERT INTO projects (tenant_id, name, description, customer_id, color, created_by) "
-        "VALUES (:t, :name, :description, :customer_id, :color, :a) RETURNING id"), data | {"t": tenant_id, "a": actor})
+        "INSERT INTO projects (tenant_id, name, description, customer_id, branch_id, color, created_by) "
+        "VALUES (:t, :name, :description, :customer_id, :branch_id, :color, :a) RETURNING id"), payload | {"t": tenant_id, "a": actor})
     for pos, (name, done) in enumerate(DEFAULT_COLUMNS):
         await conn.execute(text("INSERT INTO project_columns (project_id, name, position, is_done) VALUES (:p, :n, :pos, :d)"),
                            {"p": pid, "n": name, "pos": pos, "d": done})
@@ -67,9 +71,11 @@ async def search(conn: AsyncConnection, tenant_id: UUID, query: str, limit: int 
 
 
 async def board(conn: AsyncConnection, tenant_id: UUID, project_id: UUID) -> dict[str, Any]:
-    project = (await conn.execute(text("SELECT id, name, description, customer_id, color FROM projects WHERE tenant_id = :t AND id = :id "
-                                       "AND archived_at IS NULL"),
-                                  {"t": tenant_id, "id": project_id})).mappings().one_or_none()
+    project = (await conn.execute(
+        text("SELECT id, name, description, customer_id, branch_id, color FROM projects WHERE tenant_id = :t AND id = :id "
+             "AND archived_at IS NULL"),
+        {"t": tenant_id, "id": project_id},
+    )).mappings().one_or_none()
     if project is None:
         raise NotFoundError("Projekt nicht gefunden")
     cols = (await conn.execute(text("SELECT id, name, position, is_done FROM project_columns WHERE project_id = :p ORDER BY position"),

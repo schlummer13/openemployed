@@ -159,6 +159,7 @@ class ProjectIn(In):
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=5000)
     customer_id: UUID | None = None
+    branch_id: UUID | None = None
     color: str = Field(default="#3b6cf6", pattern=r"^#[0-9a-fA-F]{6}$")
 
 
@@ -210,6 +211,12 @@ def _out(data: Any) -> Any:
     return jsonable_encoder(to_ledger_payload(data))
 
 
+@router.get("/team/directory")
+async def team_directory(request: Request, _u: CurrentUser) -> Any:
+    """Minimale Namensliste ohne sensible Steuer-/Gehaltsdaten (für Projekte, Zeiten, Reisekosten, Vertrieb)."""
+    return _out({"shareholders": await run(request, lambda conn: team.list_directory(conn, tenant()))})
+
+
 @router.get("/team")
 async def team_overview(request: Request, _u: CurrentUser) -> Any:
     today = today_berlin()
@@ -218,7 +225,7 @@ async def team_overview(request: Request, _u: CurrentUser) -> Any:
     async def op(conn: Any) -> dict[str, Any]:
         holders = await team.list_shareholders(conn, tenant(), today)
         cap = await team.capacity(conn, tenant(), today, holders)
-        year = await tax_report.year_overview(conn, tenant(), today.year, trade_tax_multiplier=s.trade_tax_multiplier, is_ug=True)
+        year = await tax_report.year_overview(conn, tenant(), today.year, trade_tax_multiplier=s.trade_tax_multiplier)
         dist = team.distribution_plan(year["income_tax"]["profit_after_tax"], year["income_tax"]["ug_reserve"], holders)
         return {"shareholders": holders, "capacity": cap, "distribution": dist, "params": team.PARAMS_INFO,
                 "share_total": sum((h["share_percent"] for h in holders), start=Decimal(0)).quantize(Decimal("0.01"))}
@@ -289,6 +296,8 @@ async def search_projects(request: Request, _u: CurrentUser, q: str = Query(min_
 
 @router.delete("/projects/{project_id}", status_code=204)
 async def delete_project(request: Request, project_id: UUID, user: CurrentUser) -> Response:
+    if not (user.can("sales", "write") or user.can("admin", "write")):
+        raise HTTPException(status_code=403, detail="Projekte löschen erfordert Vertriebs- oder Verwaltungsrechte")
     await run(request, lambda conn: pj.delete_project(conn, tenant(), project_id, user.email))
     return Response(status_code=204)
 

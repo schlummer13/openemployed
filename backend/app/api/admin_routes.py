@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.core_routes import run, tenant
 from app.api.encoding import money_json
-from app.auth.deps import CurrentUser
+from app.auth.deps import CurrentUser, require_home_admin
 from app.core.config import get_settings
 from app.services import api_keys, events, roles, settings_store, system, users, webhooks
 
@@ -46,11 +46,13 @@ class RoleIn(BaseModel):
 
 @router.put("/roles/{key}", status_code=204)
 async def save_role(request: Request, key: str, data: RoleIn, user: CurrentUser) -> None:
+    require_home_admin(user)
     await run(request, lambda conn: roles.save(conn, key, data.label, data.description, data.permissions, user.email, tenant()))
 
 
 @router.delete("/roles/{key}", status_code=204)
 async def delete_role(request: Request, key: str, user: CurrentUser) -> None:
+    require_home_admin(user)
     await run(request, lambda conn: roles.delete(conn, key, user.email, tenant()))
 
 
@@ -103,14 +105,24 @@ class SettingsIn(BaseModel):
 
 @router.put("/settings")
 async def save_settings(request: Request, data: SettingsIn, user: CurrentUser) -> Any:
-    out = await run(request, lambda conn: settings_store.save(conn, tenant(), data.changes, user.email))
+    require_home_admin(user)
+    home = get_settings().tenant_id
+    out = await run(request, lambda conn: settings_store.save(conn, home, data.changes, user.email))
     if any(k.startswith(("mail_", "ms_", "smtp_", "imap_")) for k in data.changes):
-        # Mailer mit den neuen Zugangsdaten neu aufbauen
         from app.main import build_mailer
         from app.services.archive import ArchivingMailer
 
         mailer = build_mailer(get_settings())
-        request.app.state.mailer = ArchivingMailer(mailer, request.app.state.engine, get_settings().tenant_id) if mailer else None
+        request.app.state.mailer = ArchivingMailer(mailer, request.app.state.engine, home) if mailer else None
+    if any(k in ("ai_provider", "ollama_model") for k in data.changes):
+        from app.services.ai import build_provider
+        from app.services.extraction import ProviderExtractor
+
+        old_ai = getattr(request.app.state, "ai", None)
+        if old_ai is not None and hasattr(old_ai, "aclose"):
+            await old_ai.aclose()
+        request.app.state.ai = build_provider(get_settings())
+        request.app.state.extractor = ProviderExtractor(request.app.state.ai) if request.app.state.ai is not None else None
     return out
 
 
@@ -184,12 +196,14 @@ async def test_webhook(request: Request, wid: UUID, _u: CurrentUser) -> Any:
 # ───────── System und Datensicherung ─────────
 
 @router.get("/system")
-async def system_info(_u: CurrentUser) -> Any:
+async def system_info(user: CurrentUser) -> Any:
+    require_home_admin(user)
     return money_json({**system.info(), "backups": system.backups()})
 
 
 @router.post("/system/backup", status_code=202)
-async def backup_now(_u: CurrentUser) -> Any:
+async def backup_now(user: CurrentUser) -> Any:
+    require_home_admin(user)
     try:
         system.request_backup()
     except FileNotFoundError as exc:
@@ -199,6 +213,7 @@ async def backup_now(_u: CurrentUser) -> Any:
 
 @router.get("/system/backups/{name}")
 async def download_backup(name: str, user: CurrentUser) -> FileResponse:
+    require_home_admin(user)
     try:
         path = system.backup_file(name)
     except FileNotFoundError as exc:

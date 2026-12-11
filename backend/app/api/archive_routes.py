@@ -137,9 +137,12 @@ async def download(request: Request, doc_id: UUID, _u: CurrentUser, inline: bool
     doc = await run(request, lambda conn: svc.get(conn, tenant(), doc_id, with_content=True))
     if doc["content"] is None:
         raise HTTPException(status_code=410, detail="Inhalt nach Ablauf der Aufbewahrungsfrist vernichtet")
+    from app.api.encoding import safe_filename
+
     disp = "inline" if inline and doc["mime_type"] in ("application/pdf", "image/png", "image/jpeg") else "attachment"
+    fname = safe_filename(f"{doc['number']}_{doc['filename']}")
     return Response(bytes(doc["content"]), media_type=doc["mime_type"], headers={
-        "Content-Disposition": f'{disp}; filename="{doc["number"]}_{doc["filename"]}"', "Cache-Control": "private, no-store",
+        "Content-Disposition": f'{disp}; filename="{fname}"', "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"})
 

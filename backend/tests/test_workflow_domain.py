@@ -10,12 +10,12 @@ from app.domain.workflows import WorkflowError, condition, cron_matches, parse_c
 
 
 def test_cron() -> None:
-    mon8 = dt.datetime(2026, 11, 16, 8, 0)  # Montag
+    mon8 = dt.datetime(2026, 11, 16, 8, 0, tzinfo=dt.UTC)  # Montag
     assert cron_matches("0 8 * * 1", mon8) and not cron_matches("0 8 * * 2", mon8)
     assert cron_matches("*/15 * * * *", mon8.replace(minute=45)) and not cron_matches("*/15 * * * *", mon8.replace(minute=46))
-    assert cron_matches("0 9 1 * *", dt.datetime(2026, 12, 1, 9, 0))
+    assert cron_matches("0 9 1 * *", dt.datetime(2026, 12, 1, 9, 0, tzinfo=dt.UTC))
     assert cron_matches("0 8 1 * 1", mon8), "Tag ODER Wochentag"
-    assert cron_matches("0 8 * * 7", dt.datetime(2026, 11, 15, 8, 0)), "7 = Sonntag"
+    assert cron_matches("0 8 * * 7", dt.datetime(2026, 11, 15, 8, 0, tzinfo=dt.UTC)), "7 = Sonntag"
     for bad in ("* * *", "61 * * * *", "* * * * mon", "*/0 * * * *"):
         with pytest.raises(WorkflowError):
             parse_cron(bad)

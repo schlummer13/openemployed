@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useFeedback } from "@/components/Feedback";
 import { Alert, Badge, Button, Card, CardHeader, Drawer, Empty, Field, Input, PageHeader, PageSkeleton, Select, Table, Tabs } from "@/components/ui";
 import { formatEuro } from "@/lib/api";
+import { todayBerlin } from "@/lib/dates";
 import { api, formatDate, HttpError } from "@/lib/http";
 
 interface TransferRow { id: string; supplier_id: string; supplier_name: string; invoice_number: string | null; description: string | null; receipt_date: string; payable: string; iban: string | null; in_file_at: string | null }
@@ -170,13 +171,13 @@ function Mandates({ data, reload }: { data: Data; reload: () => void }) {
   };
   const revoke = async (m: Mandate) => {
     if (!(await confirm({ title: `Mandat ${m.reference} widerrufen?`, tone: "danger", confirmLabel: "Widerrufen", message: `${m.customer_name} – danach keine Lastschriften mehr.` }))) return;
-    try { await api("POST", `/api/sepa/mandates/${m.id}/revoke`, { revoked_on: new Date().toISOString().slice(0, 10) }); toast("Mandat widerrufen."); reload(); }
+    try { await api("POST", `/api/sepa/mandates/${m.id}/revoke`, { revoked_on: todayBerlin() }); toast("Mandat widerrufen."); reload(); }
     catch (err) { toast(err instanceof HttpError ? err.message : "Widerruf fehlgeschlagen", "error"); }
   };
   return (
     <Card>
       <CardHeader title="SEPA-Lastschriftmandate" description="Unterschriebenes Mandat (Papier oder PDF) bitte im Dokumentenarchiv ablegen. Mandate verfallen nach 36 Monaten ohne Nutzung."
-        actions={<Button variant="primary" onClick={() => setForm({ customer_id: customers[0]?.id ?? "", reference: "", scheme: "CORE", signed_on: new Date().toISOString().slice(0, 10), account_holder: "", iban: "", bic: "", recurring: true })}>+ Mandat</Button>} />
+        actions={<Button variant="primary" onClick={() => setForm({ customer_id: customers[0]?.id ?? "", reference: "", scheme: "CORE", signed_on: todayBerlin(), account_holder: "", iban: "", bic: "", recurring: true })}>+ Mandat</Button>} />
       {data.mandates.length === 0 ? <Empty>Noch keine Mandate.</Empty> : (
         <Table head={<tr><th>Kunde</th><th>Referenz</th><th>Konto</th><th>Unterschrieben</th><th>Status</th><th /></tr>}>
           {data.mandates.map((m) => (

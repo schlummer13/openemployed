@@ -77,8 +77,7 @@ async def capital(conn: AsyncConnection, tenant_id: UUID, today: dt.date, ledger
     vat_due = ZERO
     for m in active:
         vat_due += D((await tax_report.ustva(conn, tenant_id, m))["payable"])
-    overview = await tax_report.year_overview(conn, tenant_id, today.year, trade_tax_multiplier=get_settings().trade_tax_multiplier,
-                                              is_ug=True)
+    overview = await tax_report.year_overview(conn, tenant_id, today.year, trade_tax_multiplier=get_settings().trade_tax_multiplier)
     income_tax = D(overview["income_tax"]["total"])
     payables = D(await conn.scalar(text(
         "SELECT COALESCE(SUM(CASE WHEN tax_case IN ('IN_13B_EU_SERVICE','IN_13B_DRITTLAND_SERVICE','IN_IG_ERWERB') THEN net_amount "

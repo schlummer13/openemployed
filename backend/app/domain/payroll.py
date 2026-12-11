@@ -49,6 +49,9 @@ class PayrollParams:
     insolvency_levy: D = D("0.15")           # U3 (Arbeitgeber) ⚠️
     u1_rate: D = D("0")                      # Umlage U1 (kassenabhängig, ggf. nicht verpflichtet)
     u2_rate: D = D("0.22")                   # Umlage U2 ⚠️ kassenabhängig
+    minijob_limit: D = D("603")              # Geringfügigkeitsgrenze (§ 8 SGB IV)
+    midijob_upper: D = D("2000")             # Übergangsbereich Obergrenze (§ 20 SGB IV)
+    minimum_wage: D = D("13.90")             # Gesetzlicher Mindestlohn
     capital_gains_rate: D = D("25")          # Abgeltungsteuer
     solz_rate: D = D("5.5")
 
@@ -256,21 +259,23 @@ class MidijobBases:
     employee_base: D   # beitragspflichtige Einnahme für den AN-Anteil
 
 
-def midijob_bases(gross: D, p: PayrollParams = PARAMS_2026, *, lower: D = MINIJOB_LIMIT_2026,
-                  upper: D = MIDIJOB_UPPER_2026) -> MidijobBases | None:
+def midijob_bases(gross: D, p: PayrollParams = PARAMS_2026, *, lower: D | None = None,
+                  upper: D | None = None) -> MidijobBases | None:
     """Übergangsbereich § 20a SGB IV (seit 2023): None außerhalb (Minijob-Grenze < Entgelt ≤ 2.000 €).
 
     F = 28 % / Gesamtsozialversicherungsbeitragssatz (RV + AV + KV allgemein + durchschnittl. Zusatzbeitrag + PV), auf 4 Stellen.
     BE    = F × G + ([OG / (OG − G)] − [G / (OG − G)] × F) × (AE − G)
     BE_AN = OG / (OG − G) × (AE − G)
     """
-    if not (lower < gross <= upper):
+    lo = p.minijob_limit if lower is None else lower
+    hi = p.midijob_upper if upper is None else upper
+    if not (lo < gross <= hi):
         return None
     total_rate = p.rv_rate + p.av_rate + p.kv_rate + p.kv_additional_rate + p.pv_rate
     f = (D(28) / total_rate).quantize(D("0.0001"), rounding=ROUND_HALF_UP)
-    span = upper - lower
-    be = f * lower + (upper / span - lower / span * f) * (gross - lower)
-    be_an = upper / span * (gross - lower)
+    span = hi - lo
+    be = f * lo + (hi / span - lo / span * f) * (gross - lo)
+    be_an = hi / span * (gross - lo)
     return MidijobBases(f, _cent(be), _cent(be_an))
 
 
@@ -365,8 +370,8 @@ def payslip(gross: D, kind: EmploymentType, *, profile: TaxProfile, salaries_per
     regular = gross + benefits
     total = regular + one_time
     if kind == "minijob":
-        if regular > MINIJOB_LIMIT_2026:
-            raise ValueError(f"Minijob über der Geringfügigkeitsgrenze ({MINIJOB_LIMIT_2026} €) – als Midijob/regulär abrechnen")
+        if regular > p.minijob_limit:
+            raise ValueError(f"Minijob über der Geringfügigkeitsgrenze ({p.minijob_limit} €) – als Midijob/regulär abrechnen")
         rv_er = _cent(total * MINIJOB_RV_ER / 100)
         rv_ee = z if rv_exempt else _cent(total * (MINIJOB_RV_TOTAL - MINIJOB_RV_ER) / 100)
         kv_er = _cent(total * MINIJOB_KV_ER / 100) if profile.health_insurance == "gkv" else z
@@ -376,10 +381,10 @@ def payslip(gross: D, kind: EmploymentType, *, profile: TaxProfile, salaries_per
         cost = total + rv_er + kv_er + flat + levies + tax_free
         notes.append("Minijob: Meldung und Beiträge an die Minijob-Zentrale (Knappschaft-Bahn-See)")
         if one_time:
-            notes.append("Einmalzahlung im Minijob: Jahresgrenze (12 × 603 € = 7.236 €) beachten")
+            notes.append(f"Einmalzahlung im Minijob: Jahresgrenze (12 × {p.minijob_limit} € = {p.minijob_limit * 12} €) beachten")
         return Payslip(total, z, z, z, rv_ee, z, z, z, rv_er, z, kv_er, z, levies, flat, z, z, net,
                        net - benefits + tax_free - deductions, cost, tuple(notes), one_time, benefits, tax_free, deductions, total, total)
-    sv_month = regular + one_time if regular <= MIDIJOB_UPPER_2026 else regular
+    sv_month = regular + one_time if regular <= p.midijob_upper else regular
     midi = midijob_bases(sv_month, p) if kind == "regular" and not sv_free else None
     room_rv, room_kv = sv_room if sv_room is not None else (p.bbg_rv_month - min(regular, p.bbg_rv_month),
                                                              p.bbg_kv_month - min(regular, p.bbg_kv_month))
@@ -404,9 +409,11 @@ def payslip(gross: D, kind: EmploymentType, *, profile: TaxProfile, salaries_per
         notes.append(f"Übergangsbereich (Midijob, § 20a SGB IV): beitragspflichtige Einnahme {_de(midi.total_base)} €, "
                      f"davon AN-Anteil aus {_de(midi.employee_base)} € (Faktor F {_de(midi.factor)})")
     if not sv_free:
-        rv_ee, rv_er = split(p.rv_rate)
-        # Umlagen U1/U2/Insolvenzgeld immer vom tatsächlichen Arbeitsentgelt
-        levies = _cent(min(total, p.bbg_rv_month + one_time) * (p.insolvency_levy + p.u1_rate + p.u2_rate) / 100)
+        if not rv_exempt:
+            rv_ee, rv_er = split(p.rv_rate)
+        # Umlagen U1/U2/Insolvenzgeld nur vom laufenden Arbeitsentgelt (Einmalzahlungen sind nach § 7 Abs. 2 AAG umlagefrei)
+        levy_base = min(regular, p.bbg_rv_month)
+        levies = _cent(levy_base * (p.insolvency_levy + p.u1_rate + p.u2_rate) / 100)
         if kind == "werkstudent":
             notes.append("Werkstudent: nur Rentenversicherung; Kranken-/Pflegeversicherung über die studentische Versicherung")
         else:
@@ -425,17 +432,23 @@ def payslip(gross: D, kind: EmploymentType, *, profile: TaxProfile, salaries_per
                     pv_ee_rate -= p.pv_child_reduction * (min(profile.children_under_25, 5) - 1)
                 pv_ee, pv_er = _cent(ee_base * pv_ee_rate / 100), _cent(pv_er_raw)
             else:
-                cap = kv_base * (p.kv_rate + p.kv_additional_rate + p.pv_rate) / 200
+                pv_er_rate = p.pv_rate / 2 - (p.pv_saxony_extra_employee if profile.state == "SN" else z)
+                cap = kv_base * ((p.kv_rate + p.kv_additional_rate) / 2 + pv_er_rate) / 100
                 pkv_subsidy = _cent(min(profile.pkv_premium / 2, cap))
     pkv_premium = profile.pkv_premium if profile.health_insurance == "pkv" else z
     sv_ee = rv_ee + av_ee + kv_ee + pv_ee
-    from app.domain.lohnsteuer import WageTaxInput, wage_tax
+    from app.domain.lohnsteuer import WageTaxInput, available_years, wage_tax
 
+    pap_years = available_years()
+    tax_year = p.year if p.year in pap_years else max(pap_years)
+    if tax_year != p.year:
+        notes.append(f"Lohnsteuer-Näherung auf Basis BMF-PAP {tax_year} (PAP {p.year} noch nicht eingespielt)")
     tax = wage_tax(WageTaxInput(
-        year=p.year, monthly_wage=regular, tax_class=profile.tax_class, child_allowances=profile.child_allowances,
+        year=tax_year, monthly_wage=regular, tax_class=profile.tax_class, child_allowances=profile.child_allowances,
         church=profile.church_tax, state=profile.state, birth_year=profile.birth_year,
         childless_surcharge=profile.childless_surcharge(p.year) and not sv_free and kind != "werkstudent",
-        pv_children_reduction=max(0, min(profile.children_under_25, 5) - 1) if profile.children_under_25 >= 2 else 0,
+        pv_children_reduction=(max(0, min(profile.children_under_25, 5) - 1)
+                               if profile.children_under_25 >= 2 and not sv_free and kind != "werkstudent" else 0),
         health_insurance=profile.health_insurance, kv_additional_rate=kv_add, pkv_premium=pkv_premium, pkv_employer_subsidy=pkv_subsidy,
         rv_free=sv_free or rv_exempt, alv_free=sv_free or kind == "werkstudent", factor=profile.factor,
         allowance_month=profile.allowance_month, addition_month=profile.addition_month, one_time=one_time,

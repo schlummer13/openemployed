@@ -5,7 +5,8 @@ import { useFeedback } from "@/components/Feedback";
 import { ReceiptPreview } from "@/components/ReceiptPreview";
 import { Alert, Badge, Button, Card, Drawer, Empty, Field, Input, linkButtonClass, PageHeader, PageSkeleton, Select, Table, Tabs, Textarea } from "@/components/ui";
 import { formatEuro, toApiDecimal } from "@/lib/api";
-import { api, formatDate, HttpError, todayIso } from "@/lib/http";
+import { api, formatDate, HttpError, todayIso, upload as uploadFile } from "@/lib/http";
+import type { Branch, CompanyProfile } from "@/lib/types";
 
 interface Meta {
   categories: { code: string; label: string; skr04: string }[];
@@ -31,6 +32,7 @@ interface Receipt {
   kind: "expense" | "reversal";
   supplier_id: string;
   supplier_name: string;
+  branch_id?: string | null;
   file_id: string | null;
   receipt_date: string;
   service_date: string | null;
@@ -61,6 +63,7 @@ interface Receipt {
 
 type Form = {
   supplier_id: string;
+  branch_id: string;
   file_id: string | null;
   file_name: string | null;
   receipt_date: string;
@@ -77,6 +80,7 @@ type Form = {
 
 const EMPTY: Form = {
   supplier_id: "",
+  branch_id: "",
   file_id: null,
   file_name: null,
   receipt_date: todayIso(),
@@ -120,14 +124,18 @@ export default function ReceiptsPage() {
   const [hints, setHints] = useState<string[]>([]);
   const [inbox, setInbox] = useState<{ id: string; file_name: string; mime_type: string; uploaded_by: string; uploaded_at: string }[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [smallBusiness, setSmallBusiness] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
 
   const load = useCallback(() => {
-    void api<Meta>("GET", "/api/expense-meta").then(setMeta);
-    void api<Supplier[]>("GET", "/api/suppliers").then(setSuppliers);
-    void api<Receipt[]>("GET", "/api/receipts").then((r) => { setReceipts(r); setLoaded(true); });
-    void api<typeof inbox>("GET", "/api/receipt-inbox/unassigned").then(setInbox);
-    void api<Account[]>("GET", "/api/receipt-accounts").then(setAccounts);
+    void api<Meta>("GET", "/api/expense-meta").then(setMeta).catch(() => undefined);
+    void api<Supplier[]>("GET", "/api/suppliers").then(setSuppliers).catch(() => undefined);
+    void api<Receipt[]>("GET", "/api/receipts").then((r) => { setReceipts(r); setLoaded(true); }).catch((e) => { setError(e instanceof HttpError ? e.message : "Laden fehlgeschlagen"); setLoaded(true); });
+    void api<typeof inbox>("GET", "/api/receipt-inbox/unassigned").then(setInbox).catch(() => undefined);
+    void api<Account[]>("GET", "/api/receipt-accounts").then(setAccounts).catch(() => undefined);
+    void api<{ branches: Branch[] }>("GET", "/api/branches").then((r) => setBranches(r.branches)).catch(() => undefined);
+    void api<CompanyProfile | null>("GET", "/api/company-profile").then((p) => setSmallBusiness(Boolean(p?.small_business))).catch(() => undefined);
   }, []);
   useEffect(load, [load]);
 
@@ -155,11 +163,8 @@ export default function ReceiptsPage() {
 
   async function upload(file: File) {
     await act(async () => {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch("/api/receipt-files", { method: "POST", body: fd });
-      const body = (await res.json().catch(() => ({}))) as { id?: string; detail?: string; duplicate_of_receipt?: string | null };
-      if (!res.ok || !body.id) throw new Error(body.detail ?? `Fehler ${res.status}`);
+      const body = await uploadFile<{ id?: string; duplicate_of_receipt?: string | null }>("/api/receipt-files", file);
+      if (!body.id) throw new Error("Upload fehlgeschlagen");
       if (body.duplicate_of_receipt) setNotice("Diese Datei wurde bereits für einen anderen Beleg hochgeladen – bitte Dublette prüfen.");
       setForm((f) => (f ? { ...f, file_id: body.id ?? null, file_name: file.name } : f));
     });
@@ -210,6 +215,7 @@ export default function ReceiptsPage() {
     void act(async () => {
       const body = {
         supplier_id: form.supplier_id,
+        branch_id: form.branch_id || null,
         file_id: form.file_id,
         receipt_date: form.receipt_date,
         service_date: form.service_date || null,
@@ -256,7 +262,7 @@ export default function ReceiptsPage() {
     const s = suppliers.find((x) => x.id === r.supplier_id);
     setNotice(null);
     setHints([...r.blockers, ...r.hints]);
-    setForm({ ...EMPTY, ...r, id: r.id, file_name: null, service_date: r.service_date ?? "", invoice_number: r.invoice_number ?? "",
+    setForm({ ...EMPTY, ...r, id: r.id, branch_id: r.branch_id ?? "", file_name: null, service_date: r.service_date ?? "", invoice_number: r.invoice_number ?? "",
       net_amount: de(r.net_amount), tax_amount: de(r.tax_amount), expense_account: r.expense_account ?? "",
       remember_rule: !!s?.needs_review || !s?.default_account });
   };
@@ -319,6 +325,13 @@ export default function ReceiptsPage() {
         }
       />
       <Tabs value={tab} onChange={setTab} items={[{ value: "receipts", label: "Belege" }, { value: "suppliers", label: "Lieferanten" }]} />
+      {smallBusiness && (
+        <div className="mb-4">
+          <Alert kind="info">
+            Kleinunternehmerregelung (§ 19 UStG) aktiv: Vorsteuerabzug wird automatisch auf 0,00 € gesetzt – der Bruttobetrag zählt voll als Betriebsausgabe (bei §-13b-Auslandsbelegen bleibt die geschuldete USt abzuführen).
+          </Alert>
+        </div>
+      )}
       {error && <div className="mb-4"><Alert>{error}</Alert></div>}
 
       {tab === "receipts" && (
@@ -403,6 +416,14 @@ export default function ReceiptsPage() {
                 <Field label="Leistungsdatum (optional)">
                   <Input type="date" value={form.service_date} onChange={(e) => setForm({ ...form, service_date: e.target.value })} />
                 </Field>
+                {branches.length > 0 && (
+                  <Field label="Niederlassung (optional)">
+                    <Select value={form.branch_id} onChange={(e) => setForm({ ...form, branch_id: e.target.value })}>
+                      <option value="">– keine / allgemein –</option>
+                      {branches.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
+                    </Select>
+                  </Field>
+                )}
               </form>
             </div>
           )}

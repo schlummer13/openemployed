@@ -21,7 +21,7 @@ AREAS: dict[str, tuple[str, str]] = {
     "payments": ("Zahlungsverkehr", "SEPA-Überweisungen und Lastschriften"),
     "payroll": ("Lohn & Personal", "Mitarbeiter, Lohnläufe, GF-Gehälter, Urlaubsgenehmigung, Zeitkonten"),
     "taxes": ("Steuern", "UStVA, ELSTER, ZM, Vorauszahlungen"),
-    "reports": ("Auswertungen & Abschlüsse", "BWA, Monatsabschluss, Jahresabschluss, Liquidität"),
+    "reports": ("Auswertungen & Abschlüsse", "BWA, Monatsabschluss, Jahresabschluss, Liquidität, Niederlassungen"),
     "archive": ("Dokumentenarchiv", "Archiv, Upload, Vernichtung"),
     "projects": ("Projekte & Zeiten", "Projekte, Aufgaben, Zeiterfassung, Reisekosten"),
     "automations": ("Automatisierungen", "Eingebaute Jobs und eigene Workflows"),
@@ -38,12 +38,13 @@ BUILTIN: dict[str, dict[str, str]] = {
     "employee": {**dict.fromkeys(AREAS, "none"), "projects": "write"},
 }
 
-# Längster passender Präfix gewinnt
+# Längster passender Präfix gewinnt (segmentgenau)
 PATH_AREAS: tuple[tuple[str, str], ...] = (
     ("/api/reports/prepayments", "taxes"), ("/api/reports/zm", "taxes"), ("/api/reports/vat-extension", "taxes"),
-    ("/api/reports", "reports"), ("/api/year-end", "reports"), ("/api/finance", "reports"),
+    ("/api/reports", "reports"), ("/api/year-end", "reports"), ("/api/finance", "reports"), ("/api/branches", "reports"),
     ("/api/dashboard", "dashboard"), ("/api/inbox", "dashboard"),
     ("/api/crm", "sales"), ("/api/customers", "sales"), ("/api/products", "sales"), ("/api/offers", "sales"), ("/api/contracts", "sales"),
+    ("/api/appointments", "sales"),
     ("/api/terminations", "sales"), ("/api/portal-access", "sales"), ("/api/signatures", "sales"),
     ("/api/invoices", "invoices"), ("/api/receivables", "invoices"), ("/api/payments", "invoices"), ("/api/dunning", "invoices"),
     ("/api/base-rates", "invoices"),
@@ -52,28 +53,33 @@ PATH_AREAS: tuple[tuple[str, str], ...] = (
     ("/api/accounting", "accounting"), ("/api/bank", "accounting"), ("/api/assets", "accounting"), ("/api/datev", "accounting"),
     ("/api/gobd", "accounting"), ("/api/import", "accounting"), ("/api/budgets", "accounting"), ("/api/currencies", "accounting"),
     ("/api/sepa", "payments"),
-    ("/api/payroll", "payroll"), ("/api/shareholders", "payroll"), ("/api/compensations", "payroll"), ("/api/absences", "payroll"),
-    ("/api/timeclock", "payroll"), ("/api/holidays/company", "payroll"), ("/api/personnel", "payroll"),
+    ("/api/payroll", "payroll"), ("/api/team", "payroll"), ("/api/shareholders", "payroll"), ("/api/compensations", "payroll"),
+    ("/api/absences", "payroll"), ("/api/timeclock", "payroll"), ("/api/holidays/company", "payroll"), ("/api/personnel", "payroll"),
     ("/api/tax", "taxes"), ("/api/elster", "taxes"),
     ("/api/archive", "archive"),
     ("/api/projects", "projects"), ("/api/tasks", "projects"), ("/api/time", "projects"), ("/api/travel", "projects"),
     ("/api/automations", "automations"), ("/api/workflows", "automations"), ("/api/mail", "automations"),
-    ("/api/admin/", "admin"), ("/api/setup", "admin"), ("/api/company-profile", "admin"), ("/api/companies", "admin"),
+    ("/api/admin", "admin"), ("/api/setup", "admin"), ("/api/company-profile", "admin"), ("/api/companies", "admin"),
 )
-# Für jede angemeldete Person: eigene Daten und gemeinsame Stammdaten zum Lesen
-SELF_SERVICE = ("/api/auth/", "/api/help", "/api/me/")
-COMMON_READ = ("/api/team", "/api/tax-cases", "/api/expense-meta", "/api/setup", "/api/ai/status", "/api/mail/status",
-               "/api/company-profile", "/api/currencies", "/api/companies", "/api/holidays")
+# Für jede angemeldete Person: eigene Daten und minimale gemeinsame Stammdaten zum Lesen
+SELF_SERVICE = ("/api/auth", "/api/help", "/api/me")
+COMMON_READ = ("/api/team/directory", "/api/tax-cases", "/api/expense-meta", "/api/setup", "/api/ai/status", "/api/mail/status",
+               "/api/company-profile", "/api/currencies", "/api/companies", "/api/holidays", "/api/branches")
 COMMON_POST = ("/api/companies/select",)
-# Lesende Rechte genügen für diese POST-Endpunkte (sie erzeugen nur Dateien)
+# Lesende Rechte genügen für diese POST-Endpunkte (final=True prüft datev_routes zusätzlich auf accounting:write)
 READ_POSTS = ("/api/datev/export", "/api/datev/check")
 SAFE = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _matches_prefix(path: str, prefix: str) -> bool:
+    p = prefix.rstrip("/")
+    return path == p or path.startswith(p + "/")
 
 
 def area_for(path: str) -> str | None:
     best: tuple[int, str | None] = (0, None)
     for prefix, area in PATH_AREAS:
-        if path.startswith(prefix) and len(prefix) > best[0]:
+        if _matches_prefix(path, prefix) and len(prefix) > best[0]:
             best = (len(prefix), area)
     return best[1]
 
@@ -86,15 +92,22 @@ def permissions_of(role: str, custom: dict[str, str] | None = None) -> dict[str,
 
 
 def allowed_with(perms: dict[str, str], method: str, path: str) -> bool:
-    if path.startswith(SELF_SERVICE) or (method in SAFE and path.startswith(COMMON_READ)) or path.startswith(COMMON_POST):
+    if any(_matches_prefix(path, p) for p in SELF_SERVICE):
+        return True
+    if method in SAFE and any(_matches_prefix(path, p) for p in COMMON_READ):
+        # /api/branches/analytics und /api/branches/{id}/report sind Auswertungen (reports:read), nicht für alle
+        if _matches_prefix(path, "/api/branches/analytics") or (path.startswith("/api/branches/") and path.endswith("/report")):
+            return perms.get("reports", "none") in ("read", "write")
+        return True
+    if any(_matches_prefix(path, p) for p in COMMON_POST):
         return True
     area = area_for(path)
-    if area is None:  # unbekannter Bereich: lesen mit irgendeinem Recht, schreiben nur Verwaltung
-        return (method in SAFE and any(v != "none" for v in perms.values())) or perms.get("admin") == "write"
+    if area is None:  # Fail-closed: ungemappte Pfade nur für Verwaltung
+        return perms.get("admin") == "write"
     level = perms.get(area, "none")
     if method in SAFE:
         return level in ("read", "write")
-    if path.startswith(READ_POSTS):
+    if any(_matches_prefix(path, p) for p in READ_POSTS):
         return level in ("read", "write")
     return level == "write"
 

@@ -29,7 +29,7 @@
 </head>
 <body>
 <footer><div class="cols">
-  <div>{{ s.seller.legal_name }}<br>{{ s.seller.street }}<br>{{ s.seller.postal_code }} {{ s.seller.city }}<br>Geschäftsführer: {{ s.seller.managing_directors | join(", ") }}</div>
+  <div>{{ s.seller.legal_name }}<br>{{ s.seller.street }}<br>{{ s.seller.postal_code }} {{ s.seller.city }}<br>{{ s.seller.legal_form | director_label }}: {{ s.seller.managing_directors | join(", ") }}</div>
   <div>{% if s.seller.register_court %}{{ s.seller.register_court }}<br>{{ s.seller.register_number }}<br>{% endif %}{% if s.seller.vat_id %}USt-IdNr: {{ s.seller.vat_id }}{% endif %}</div>
   <div>{% if s.seller.bank_name %}{{ s.seller.bank_name }}<br>{% endif %}{% if s.seller.iban %}IBAN: {{ s.seller.iban | iban }}<br>{% endif %}{% if s.seller.email %}{{ s.seller.email }}{% endif %}</div>
 </div></footer>

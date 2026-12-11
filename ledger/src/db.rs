@@ -293,9 +293,13 @@ pub async fn records_by_subject(
     Ok(rows.iter().map(row_to_record).collect::<Result<_, _>>()?)
 }
 
-/// Prüft die gesamte Kette in Blöcken (speicherschonend).
+/// Prüft die gesamte Kette in Blöcken (speicherschonend, konsistenter Snapshot via REPEATABLE READ READ ONLY).
 pub async fn verify(pool: &PgPool) -> Result<VerifyReport, AppError> {
     const BATCH: i64 = 1_000;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
     let mut verifier = ChainVerifier::default();
     let mut after: i64 = 0;
     loop {
@@ -304,7 +308,7 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, AppError> {
         ))
         .bind(after)
         .bind(BATCH)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
         if rows.is_empty() {
             break;
@@ -313,10 +317,12 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, AppError> {
             let record = row_to_record(row)?;
             after = record.seq;
             if !verifier.push(&record) {
+                tx.commit().await?;
                 return Ok(verifier.finish());
             }
         }
     }
+    tx.commit().await?;
     Ok(verifier.finish())
 }
 

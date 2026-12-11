@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.api.core_schemas import CompanyProfileIn, CustomerIn, ProductIn
 from app.domain.invoice_calc import is_gross_price_representable
+from app.domain.legal_forms import default_accounting_method, director_label, is_corporation
 from app.domain.tax_cases import get_tax_case
 from app.services import audit
 
@@ -28,19 +29,21 @@ class ConflictError(RuntimeError):
 
 COMPANY_COLUMNS = (
     "id, valid_from, legal_name, legal_form, street, postal_code, city, country_code, register_court, "
-    "register_number, managing_directors, tax_number, vat_id, iban, bic, bank_name, email, phone, website"
+    "register_number, managing_directors, tax_number, vat_id, iban, bic, bank_name, email, phone, website, "
+    "small_business, accounting_method, vat_cash_accounting"
 )
 
 
 def missing_invoice_fields(profile: RowMapping | dict[str, Any]) -> list[str]:
-    """Pflichtangaben für Rechnungen (§ 14 Abs. 4 UStG) und Geschäftsbriefe (§ 35a GmbHG)."""
+    """Pflichtangaben für Rechnungen (§ 14 Abs. 4 UStG) und ggf. Geschäftsbriefe (§ 35a GmbHG für UG/GmbH)."""
     missing: list[str] = []
+    legal_form = profile.get("legal_form")
     if not profile.get("tax_number") and not profile.get("vat_id"):
         missing.append("Steuernummer oder USt-IdNr")
-    if not profile.get("register_court") or not profile.get("register_number"):
+    if is_corporation(legal_form) and (not profile.get("register_court") or not profile.get("register_number")):
         missing.append("Registergericht und Handelsregisternummer")
     if not profile.get("managing_directors"):
-        missing.append("Geschäftsführer")
+        missing.append(director_label(legal_form))
     if not profile.get("iban"):
         missing.append("IBAN (Zahlungsinformationen)")
     return missing
@@ -65,16 +68,18 @@ async def create_company_profile(conn: AsyncConnection, tenant_id: UUID, data: C
     if exists:
         raise ConflictError(f"Für den {data.valid_from:%d.%m.%Y} gibt es bereits eine Version – anderes Datum wählen")
     values = data.model_dump()
+    if not values.get("accounting_method"):
+        values["accounting_method"] = default_accounting_method(data.legal_form)
     row = (
         await conn.execute(
             text(
                 f"""
                 INSERT INTO company_profiles (tenant_id, valid_from, legal_name, legal_form, street, postal_code, city,
                     register_court, register_number, managing_directors, tax_number, vat_id, iban, bic, bank_name,
-                    email, phone, website, created_by)
+                    email, phone, website, small_business, accounting_method, vat_cash_accounting, created_by)
                 VALUES (:tenant_id, :valid_from, :legal_name, :legal_form, :street, :postal_code, :city,
                     :register_court, :register_number, :managing_directors, :tax_number, :vat_id, :iban, :bic,
-                    :bank_name, :email, :phone, :website, :actor)
+                    :bank_name, :email, :phone, :website, :small_business, :accounting_method, :vat_cash_accounting, :actor)
                 RETURNING {COMPANY_COLUMNS}
                 """
             ),

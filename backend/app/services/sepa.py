@@ -89,15 +89,30 @@ async def transfer_candidates(conn: AsyncConnection, tenant_id: UUID) -> list[di
     """Offene Eingangsrechnungen (gebucht, unbezahlt) mit Bankverbindung des Lieferanten und letzter Zahlungsdatei."""
     from app.services.bank import open_payables
 
+    payables = await open_payables(conn, tenant_id)
+    if not payables:
+        return []
+    rids = [p["id"] for p in payables]
+    sup_rows = (await conn.execute(
+        text(
+            "SELECT r.id AS rid, s.id AS sid, s.iban, s.bic FROM receipts r "
+            "JOIN suppliers s ON s.id = r.supplier_id WHERE r.id = ANY(:r)"
+        ),
+        {"r": rids},
+    )).mappings().all()
+    sup_map = {row["rid"]: row for row in sup_rows}
+    last_rows = (await conn.execute(
+        text(
+            "SELECT e->>'receipt_id' AS rid, max(f.created_at) AS last_at FROM sepa_files f, jsonb_array_elements(f.items) e "
+            "WHERE f.tenant_id = :t AND f.purpose = 'suppliers' AND e->>'receipt_id' = ANY(:r) GROUP BY e->>'receipt_id'"
+        ),
+        {"t": tenant_id, "r": [str(rid) for rid in rids]},
+    )).mappings().all()
+    last_map = {row["rid"]: row["last_at"] for row in last_rows}
     out = []
-    for p in await open_payables(conn, tenant_id):
-        s = (await conn.execute(text("SELECT s.id, s.iban, s.bic FROM receipts r JOIN suppliers s ON s.id = r.supplier_id WHERE r.id = :r"),
-                                {"r": p["id"]})).one()
-        last = await conn.scalar(text(
-            "SELECT max(f.created_at) FROM sepa_files f, jsonb_array_elements(f.items) e WHERE f.tenant_id = :t AND f.purpose = "
-            "'suppliers' "
-            "AND e->>'receipt_id' = :r"), {"t": tenant_id, "r": str(p["id"])})
-        out.append(p | {"supplier_id": s[0], "iban": s[1], "bic": s[2], "in_file_at": last})
+    for p in payables:
+        s = sup_map[p["id"]]
+        out.append(p | {"supplier_id": s["sid"], "iban": s["iban"], "bic": s["bic"], "in_file_at": last_map.get(str(p["id"]))})
     return out
 
 
@@ -215,18 +230,28 @@ async def debit_candidates(conn: AsyncConnection, tenant_id: UUID, today: dt.dat
     from app.services.receivables import open_items
 
     active = {m["customer_id"]: m for m in await mandates(conn, tenant_id) if m["revoked_on"] is None}
+    eligible = [
+        (i, active[i["customer_id"]])
+        for i in (await open_items(conn, tenant_id, today))["items"]
+        if i["customer_id"] in active and i["principal_open"] > 0 and not i["blocked"]
+    ]
+    if not eligible:
+        return []
+    iids = [str(i["invoice_id"]) for i, _ in eligible]
+    last_rows = (await conn.execute(
+        text(
+            "SELECT e->>'invoice_id' AS iid, max(f.created_at) AS last_at FROM sepa_files f, jsonb_array_elements(f.items) e "
+            "WHERE f.tenant_id = :t AND f.kind = 'direct_debit' AND e->>'invoice_id' = ANY(:ids) GROUP BY e->>'invoice_id'"
+        ),
+        {"t": tenant_id, "ids": iids},
+    )).mappings().all()
+    last_map = {row["iid"]: row["last_at"] for row in last_rows}
     out = []
-    for i in (await open_items(conn, tenant_id, today))["items"]:
-        m = active.get(i["customer_id"])
-        if m is None or i["principal_open"] <= 0 or i["blocked"]:
-            continue
-        last = await conn.scalar(text(
-            "SELECT max(f.created_at) FROM sepa_files f, jsonb_array_elements(f.items) e WHERE f.tenant_id = :t AND f.kind = "
-            "'direct_debit' "
-            "AND e->>'invoice_id' = :i"), {"t": tenant_id, "i": str(i["invoice_id"])})
+    for i, m in eligible:
         out.append({"invoice_id": i["invoice_id"], "number": i["number"], "customer_name": i["customer_name"], "due_date": i["due_date"],
                     "amount": i["principal_open"], "mandate_id": m["id"], "mandate_reference": m["reference"],
-                    "sequence": "RCUR" if m["first_used_on"] else ("FRST" if m["recurring"] else "OOFF"), "in_file_at": last})
+                    "sequence": "RCUR" if m["first_used_on"] else ("FRST" if m["recurring"] else "OOFF"),
+                    "in_file_at": last_map.get(str(i["invoice_id"]))})
     return out
 
 

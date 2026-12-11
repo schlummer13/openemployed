@@ -80,8 +80,16 @@ class ExpenseAmounts:
     warnings: tuple[str, ...]
 
 
-def compute_expense(tax_case_code: str, net: Decimal, tax_on_document: Decimal, category: str) -> ExpenseAmounts:
-    """Berechnet die steuerlichen Werte eines Belegs (Beträge in Euro, 2 Nachkommastellen)."""
+def compute_expense(tax_case_code: str, net: Decimal, tax_on_document: Decimal, category: str,
+                    *, small_business: bool = False) -> ExpenseAmounts:
+    """Berechnet die steuerlichen Werte eines Belegs (Beträge in Euro, 2 Nachkommastellen).
+
+    Für Kleinunternehmer (§ 19 Abs. 1 Satz 4 UStG) entfällt der Vorsteuerabzug vollständig:
+    - Bei inländischen Belegen wird der Bruttobetrag als Betriebsausgabe erfasst (Vorsteuer = 0 €).
+    - Bei Reverse Charge (§ 13b UStG / ig. Erwerb) entsteht dennoch die geschuldete Umsatzsteuer
+      (``rc_tax``), jedoch ohne korrespondierenden Vorsteuerabzug (``input_tax = 0 €``); die nicht
+      abziehbare USt erhöht die Betriebsausgaben.
+    """
     get_category(category)
     case = get_tax_case(tax_case_code)
     if case.direction is not Direction.INCOMING or not case.active:
@@ -106,8 +114,14 @@ def compute_expense(tax_case_code: str, net: Decimal, tax_on_document: Decimal, 
                 f"Ausgewiesene Steuer {tax_on_document} € weicht von {case.rate} % auf den Nettobetrag "
                 f"({expected} €) ab – Beleg und Steuerfall prüfen."
             )
-        input_tax = tax_on_document
-        expense = net
+        if small_business:
+            input_tax = ZERO
+            expense = gross
+            if tax_on_document != 0:
+                warnings.append("Kleinunternehmer (§ 19 UStG): Kein Vorsteuerabzug – Bruttobetrag wird als Betriebsausgabe erfasst.")
+        else:
+            input_tax = tax_on_document
+            expense = net
     elif tax_case_code in REVERSE_CHARGE:
         if tax_on_document != 0:
             raise ExpenseError(
@@ -115,8 +129,16 @@ def compute_expense(tax_case_code: str, net: Decimal, tax_on_document: Decimal, 
                 "weist der Lieferant USt aus, ist der Steuerfall falsch (z. B. USt-IdNr beim Anbieter hinterlegen)."
             )
         rc_tax = expected
-        input_tax = expected
-        expense = net
+        if small_business:
+            input_tax = ZERO
+            expense = net + rc_tax
+            warnings.append(
+                "Kleinunternehmer (§ 19 UStG) bei § 13b Reverse Charge: 19 % USt ist an das Finanzamt abzuführen, "
+                "aber nicht als Vorsteuer abziehbar (erhöht die Betriebsausgaben)."
+            )
+        else:
+            input_tax = expected
+            expense = net
     elif tax_case_code in NO_INPUT_TAX:
         expense = gross  # nicht abziehbare Steuer erhöht den Aufwand
     else:  # pragma: no cover – alle aktiven Eingangsfälle sind oben abgedeckt

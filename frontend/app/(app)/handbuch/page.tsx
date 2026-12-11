@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useUser } from "@/components/AuthGate";
 import { Icon } from "@/components/Icon";
 import { Markdown } from "@/components/Markdown";
 import { Alert, Button, Card, PageSkeleton } from "@/components/ui";
@@ -16,7 +17,9 @@ function Snippet({ text }: { text: string }) {
 }
 
 export default function HandbookPage() {
+  const me = useUser();
   const [toc, setToc] = useState<Toc[] | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [slug, setSlug] = useState<string>("erste-schritte");
   const [doc, setDoc] = useState<{ title: string; summary: string; markdown: string } | null>(null);
   const [q, setQ] = useState("");
@@ -27,20 +30,22 @@ export default function HandbookPage() {
   const titleOf = (s: string) => toc?.find((c) => c.slug === s.split("#")[0])?.sections.find((x) => x.anchor === s.split("#")[1])?.title ?? s;
 
   useEffect(() => {
-    void api<{ chapters: Toc[] }>("GET", "/api/help").then((r) => setToc(r.chapters));
+    void api<{ chapters: Toc[] }>("GET", "/api/help")
+      .then((r) => setToc(r.chapters))
+      .catch((e) => setLoadErr(e instanceof Error ? e.message : "Handbuch konnte nicht geladen werden."));
     const p = new URLSearchParams(window.location.search);
     if (p.get("k")) setSlug(p.get("k")!);
     if (p.get("q")) { setQ(p.get("q")!); }
   }, []);
   const open = useCallback((s: string, anchor?: string) => {
     setSlug(s); setHits(null); setAnswer(null);
-    const url = `/handbuch?k=${s}${anchor ? `#${anchor}` : ""}`;
+    const url = `/handbuch?k=${encodeURIComponent(s)}${anchor ? `#${encodeURIComponent(anchor)}` : ""}`;
     window.history.replaceState(null, "", url);
     if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }), 120);
     else window.scrollTo({ top: 0 });
   }, []);
   useEffect(() => {
-    void api<{ title: string; summary: string; markdown: string }>("GET", `/api/help/chapters/${slug}`).then((d) => {
+    void api<{ title: string; summary: string; markdown: string }>("GET", `/api/help/chapters/${encodeURIComponent(slug)}`).then((d) => {
       setDoc(d);
       const anchor = window.location.hash.slice(1);
       if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ block: "start" }), 120);
@@ -59,6 +64,7 @@ export default function HandbookPage() {
     try { setAnswer(await api<Answer>("POST", "/api/help/ask", { question: q })); } finally { setAsking(false); }
   };
 
+  if (loadErr) return <Alert>{loadErr}</Alert>;
   if (!toc) return <PageSkeleton stats={0} />;
   const current = toc.find((c) => c.slug === slug);
   return (
@@ -118,7 +124,9 @@ export default function HandbookPage() {
             </div>
           ); })()}
         </Card>
-        <p className="mt-4 text-xs text-slate-500">Für Entwickler: <Link className="text-brand-700 hover:underline dark:text-brand-300" href="/entwickler">REST-API-Referenz</Link> (nur Geschäftsführung).</p>
+        {me?.permissions?.admin === "write" && (
+          <p className="mt-4 text-xs text-slate-500">Für Entwickler: <Link className="text-brand-700 hover:underline dark:text-brand-300" href="/entwickler">REST-API-Referenz</Link> (nur Geschäftsführung).</p>
+        )}
       </div>
     </div>
   );

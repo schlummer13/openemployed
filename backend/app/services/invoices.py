@@ -47,7 +47,7 @@ B2C_DEFAULT_NOTE = (
 )
 
 INVOICE_COLUMNS = (
-    "i.id, i.kind, i.status, i.number, i.customer_id, i.issue_date, i.due_date, i.total_net, i.total_tax, "
+    "i.id, i.kind, i.status, i.number, i.customer_id, i.branch_id, i.issue_date, i.due_date, i.total_net, i.total_tax, "
     "i.total_gross, i.cancelled_by, i.cancels_invoice_id, i.created_at, i.price_mode, i.service_date_from, "
     "i.service_date_to, i.due_days, i.intro_text, i.closing_text, i.cancellation_reason, i.snapshot, "
     "i.ledger_record_id, i.ledger_hash, i.issued_by, i.issued_at, i.vat_period, "
@@ -150,19 +150,36 @@ def _validate_lines(data: InvoiceDraftIn, price_mode: PriceMode) -> InvoiceTotal
         raise InvoiceValidationError(str(exc)) from exc
 
 
+async def _small_business_on(conn: AsyncConnection, tenant_id: UUID, on: dt.date) -> bool:
+    profile = await current_company_profile(conn, tenant_id, on)
+    return bool(profile and profile.get("small_business"))
+
+
+def _apply_small_business_draft(data: InvoiceDraftIn, small_business: bool) -> InvoiceDraftIn:
+    """Erzwingt bei Kleinunternehmerregelung (§ 19 UStG) den Steuerfall OUT_KLEINUNTERNEHMER (0 % USt)."""
+    if not small_business:
+        return data
+    return data.model_copy(update={"lines": [ln.model_copy(update={"tax_case": "OUT_KLEINUNTERNEHMER"}) for ln in data.lines]})
+
+
 async def create_draft(conn: AsyncConnection, tenant_id: UUID, data: InvoiceDraftIn, actor: str) -> dict[str, Any]:
+    from app.services.branches import verify_branch
+
     customer = await get_customer(conn, tenant_id, data.customer_id)
     if customer["archived_at"] is not None:
         raise InvoiceValidationError("Kunde ist archiviert")
+    await verify_branch(conn, tenant_id, data.branch_id)
+    small_business = await _small_business_on(conn, tenant_id, today_berlin())
+    data = _apply_small_business_draft(data, small_business)
     price_mode = PriceMode.GROSS if customer["customer_type"] == "b2c" else PriceMode.NET
     _validate_lines(data, price_mode)
     invoice_id = await conn.scalar(
         text(
-            "INSERT INTO invoices (tenant_id, customer_id, price_mode, service_date_from, service_date_to, due_days, "
-            "intro_text, closing_text, created_by) VALUES (:t, :c, :pm, :sf, :st, :dd, :intro, :closing, :actor) "
+            "INSERT INTO invoices (tenant_id, customer_id, branch_id, price_mode, service_date_from, service_date_to, due_days, "
+            "intro_text, closing_text, created_by) VALUES (:t, :c, :b, :pm, :sf, :st, :dd, :intro, :closing, :actor) "
             "RETURNING id"
         ),
-        {"t": tenant_id, "c": data.customer_id, "pm": price_mode.value, "sf": data.service_date_from,
+        {"t": tenant_id, "c": data.customer_id, "b": data.branch_id, "pm": price_mode.value, "sf": data.service_date_from,
          "st": data.service_date_to, "dd": data.due_days if data.due_days is not None else customer["payment_terms_days"],
          "intro": data.intro_text, "closing": data.closing_text, "actor": actor},
     )
@@ -174,20 +191,25 @@ async def create_draft(conn: AsyncConnection, tenant_id: UUID, data: InvoiceDraf
 
 async def update_draft(conn: AsyncConnection, tenant_id: UUID, invoice_id: UUID, data: InvoiceDraftIn,
                        actor: str) -> dict[str, Any]:
+    from app.services.branches import verify_branch
+
     row = await _row(conn, tenant_id, invoice_id, lock=True)
     if row["status"] != "draft" or row["kind"] != "invoice":
         raise InvoiceStateError("Nur Rechnungsentwürfe können bearbeitet werden")
     customer = await get_customer(conn, tenant_id, data.customer_id)
     if customer["archived_at"] is not None:
         raise InvoiceValidationError("Kunde ist archiviert")
+    await verify_branch(conn, tenant_id, data.branch_id)
+    small_business = await _small_business_on(conn, tenant_id, today_berlin())
+    data = _apply_small_business_draft(data, small_business)
     price_mode = PriceMode.GROSS if customer["customer_type"] == "b2c" else PriceMode.NET
     _validate_lines(data, price_mode)
     await conn.execute(
         text(
-            "UPDATE invoices SET customer_id = :c, price_mode = :pm, service_date_from = :sf, service_date_to = :st, "
+            "UPDATE invoices SET customer_id = :c, branch_id = :b, price_mode = :pm, service_date_from = :sf, service_date_to = :st, "
             "due_days = :dd, intro_text = :intro, closing_text = :closing WHERE id = :id"
         ),
-        {"c": data.customer_id, "pm": price_mode.value, "sf": data.service_date_from, "st": data.service_date_to,
+        {"c": data.customer_id, "b": data.branch_id, "pm": price_mode.value, "sf": data.service_date_from, "st": data.service_date_to,
          "dd": data.due_days if data.due_days is not None else customer["payment_terms_days"],
          "intro": data.intro_text, "closing": data.closing_text, "id": invoice_id},
     )
@@ -217,6 +239,8 @@ def _seller(profile: RowMapping) -> dict[str, Any]:
         "tax_number": profile["tax_number"], "vat_id": profile["vat_id"], "iban": profile["iban"],
         "bic": profile["bic"], "bank_name": profile["bank_name"], "email": profile["email"],
         "phone": profile["phone"], "website": profile["website"],
+        "small_business": bool(profile.get("small_business", False)),
+        "accounting_method": profile.get("accounting_method") or "bilanz",
     }
 
 
@@ -248,6 +272,9 @@ def build_snapshot(
     from app.domain.international import to_eur
 
     notes: list[str] = []
+    for b in totals.tax_breakdown:
+        if b.exemption_reason and b.exemption_reason not in notes:
+            notes.append(b.exemption_reason)
     if kind == "invoice" and buyer["type"] == "b2c":
         notes.append(B2C_DEFAULT_NOTE)
     if cancels:
@@ -277,7 +304,7 @@ def build_snapshot(
         ],
         "tax_breakdown": [
             {"category": b.category.value, "rate": b.rate, "taxable_amount": b.taxable_amount,
-             "tax_amount": b.tax_amount, "exemption_reason": b.exemption_reason}
+             "tax_amount": b.tax_amount, "exemption_reason": b.exemption_reason, "vatex": b.vatex}
             for b in totals.tax_breakdown
         ],
         "totals": {
@@ -336,15 +363,20 @@ async def _issue_locked(
             if customer["archived_at"] is not None:
                 raise InvoiceValidationError("Kunde ist archiviert")
             buyer = _buyer(customer)
+        effective_lines = (
+            [ln | {"tax_case": "OUT_KLEINUNTERNEHMER"} for ln in lines]
+            if kind == "invoice" and profile.get("small_business")
+            else lines
+        )
         totals = calculate_invoice(
             [LineInput(ln["description"], Decimal(ln["quantity"]), ln["unit_code"], Decimal(ln["unit_price"]),
-                       ln["tax_case"]) for ln in lines],
+                       ln["tax_case"]) for ln in effective_lines],
             PriceMode(row["price_mode"]),
         )
         from app.domain.international import tax_case_problems
         from app.services import exchange
 
-        problems = tax_case_problems(buyer, {ln["tax_case"] for ln in lines})
+        problems = tax_case_problems(buyer, {ln["tax_case"] for ln in effective_lines})
         if problems and kind == "invoice":
             raise InvoiceValidationError("; ".join(problems))
         currency = str(buyer.get("currency") or "EUR")

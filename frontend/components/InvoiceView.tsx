@@ -2,7 +2,7 @@
 
 import { formatEuro } from "@/lib/api";
 import { formatDate } from "@/lib/http";
-import { unitLabel, type Invoice } from "@/lib/types";
+import { directorLabel, unitLabel, type Invoice } from "@/lib/types";
 
 // Struktur der festgeschriebenen Fassung (siehe backend/app/services/invoices.py build_snapshot)
 interface Snapshot {
@@ -12,13 +12,13 @@ interface Snapshot {
   service_period: { from: string | null; to: string | null };
   price_mode: "net" | "gross";
   seller: {
-    legal_name: string; street: string; postal_code: string; city: string; register_court: string | null;
+    legal_name: string; legal_form?: string; small_business?: boolean; street: string; postal_code: string; city: string; register_court: string | null;
     register_number: string | null; managing_directors: string[]; tax_number: string | null; vat_id: string | null;
     iban: string | null; bic: string | null; bank_name: string | null; email: string | null; phone: string | null; website: string | null;
   };
   buyer: { number: string; name: string; street: string; postal_code: string; city: string; vat_id: string | null; buyer_reference: string | null };
   lines: { position: number; description: string; quantity: string; unit_code: string; unit_price_net: string; unit_price_gross: string | null; line_net: string; line_gross: string | null; rate: string }[];
-  tax_breakdown: { rate: string; taxable_amount: string; tax_amount: string }[];
+  tax_breakdown: { category?: string; rate: string; taxable_amount: string; tax_amount: string }[];
   totals: { net: string; tax: string; gross: string; gross_target: string | null; gross_deviation: string };
   notes: string[];
   intro_text: string | null;
@@ -34,6 +34,7 @@ function qty(v: string): string {
 export function InvoiceView({ invoice }: { invoice: Invoice }) {
   const s = invoice.snapshot as unknown as Snapshot;
   const gross = s.price_mode === "gross";
+  const kleinunternehmer = Boolean(s.seller.small_business) || (s.tax_breakdown.length === 1 && s.tax_breakdown[0]?.category === "E");
   return (
     <article className="rounded-xl border border-slate-200 bg-white p-8 text-sm shadow-sm dark:border-slate-800 dark:bg-slate-900">
       <div className="flex flex-wrap justify-between gap-6">
@@ -63,9 +64,9 @@ export function InvoiceView({ invoice }: { invoice: Invoice }) {
             <th className="pb-1 font-medium">Pos.</th>
             <th className="pb-1 font-medium">Bezeichnung</th>
             <th className="pb-1 text-right font-medium">Menge</th>
-            <th className="pb-1 text-right font-medium">Einzelpreis {gross ? "brutto" : "netto"}</th>
-            <th className="pb-1 text-right font-medium">USt</th>
-            <th className="pb-1 text-right font-medium">Betrag {gross ? "brutto" : "netto"}</th>
+            <th className="pb-1 text-right font-medium">{kleinunternehmer ? "Einzelpreis" : `Einzelpreis ${gross ? "brutto" : "netto"}`}</th>
+            {!kleinunternehmer && <th className="pb-1 text-right font-medium">USt</th>}
+            <th className="pb-1 text-right font-medium">{kleinunternehmer ? "Betrag" : `Betrag ${gross ? "brutto" : "netto"}`}</th>
           </tr>
         </thead>
         <tbody>
@@ -75,7 +76,7 @@ export function InvoiceView({ invoice }: { invoice: Invoice }) {
               <td className="py-1.5">{l.description}</td>
               <td className="py-1.5 text-right">{qty(l.quantity)} {unitLabel(l.unit_code)}</td>
               <td className="py-1.5 text-right">{formatEuro(gross ? l.unit_price_gross : l.unit_price_net)}</td>
-              <td className="py-1.5 text-right">{l.rate.replace(/\.?0+$/, "")} %</td>
+              {!kleinunternehmer && <td className="py-1.5 text-right">{l.rate.replace(/\.?0+$/, "")} %</td>}
               <td className="py-1.5 text-right">{formatEuro(gross ? l.line_gross : l.line_net)}</td>
             </tr>
           ))}
@@ -83,16 +84,20 @@ export function InvoiceView({ invoice }: { invoice: Invoice }) {
       </table></div>
 
       <dl className="ml-auto mt-4 max-w-xs space-y-1 tabular">
-        <div className="flex justify-between"><dt className="text-slate-500">Summe netto</dt><dd>{formatEuro(s.totals.net)}</dd></div>
-        {s.tax_breakdown.map((b) => (
-          <div key={b.rate} className="flex justify-between">
-            <dt className="text-slate-500">USt {b.rate.replace(/\.?0+$/, "")} % auf {formatEuro(b.taxable_amount)}</dt><dd>{formatEuro(b.tax_amount)}</dd>
-          </div>
-        ))}
-        {s.totals.gross_target && Number(s.totals.gross_deviation) !== 0 && (
+        {!kleinunternehmer && (
           <>
-            <div className="flex justify-between"><dt className="text-slate-500">Summe Positionen brutto</dt><dd>{formatEuro(s.totals.gross_target)}</dd></div>
-            <div className="flex justify-between"><dt className="text-slate-500">Rundungsausgleich zu Ihren Gunsten</dt><dd>{formatEuro(s.totals.gross_deviation.startsWith("-") ? s.totals.gross_deviation.slice(1) : `-${s.totals.gross_deviation}`)}</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">Summe netto</dt><dd>{formatEuro(s.totals.net)}</dd></div>
+            {s.tax_breakdown.map((b) => (
+              <div key={`${b.category}-${b.rate}`} className="flex justify-between">
+                <dt className="text-slate-500">USt {b.rate.replace(/\.?0+$/, "")} % auf {formatEuro(b.taxable_amount)}</dt><dd>{formatEuro(b.tax_amount)}</dd>
+              </div>
+            ))}
+            {s.totals.gross_target && Number(s.totals.gross_deviation) !== 0 && (
+              <>
+                <div className="flex justify-between"><dt className="text-slate-500">Summe Positionen brutto</dt><dd>{formatEuro(s.totals.gross_target)}</dd></div>
+                <div className="flex justify-between"><dt className="text-slate-500">Rundungsausgleich zu Ihren Gunsten</dt><dd>{formatEuro(s.totals.gross_deviation.startsWith("-") ? s.totals.gross_deviation.slice(1) : `-${s.totals.gross_deviation}`)}</dd></div>
+              </>
+            )}
           </>
         )}
         <div className="flex justify-between border-t border-slate-300 pt-1 text-base font-semibold dark:border-slate-700"><dt>Gesamtbetrag</dt><dd>{formatEuro(s.totals.gross)}</dd></div>
@@ -109,7 +114,7 @@ export function InvoiceView({ invoice }: { invoice: Invoice }) {
         <div>
           <p>{s.seller.legal_name}</p>
           <p>{s.seller.street}, {s.seller.postal_code} {s.seller.city}</p>
-          <p>Geschäftsführer: {s.seller.managing_directors.join(", ")}</p>
+          <p>{directorLabel(s.seller.legal_form)}: {s.seller.managing_directors.join(", ")}</p>
         </div>
         <div>
           {s.seller.register_court && <p>{s.seller.register_court}, {s.seller.register_number}</p>}

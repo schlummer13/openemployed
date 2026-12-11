@@ -33,7 +33,7 @@ async def test_supplier_transfer_mandate_and_debit(env: Env) -> None:  # noqa: F
     fid = (await api.post("/api/sepa/transfers", json={"receipt_ids": [rid], "execution_date": exe})).json()["id"]
     xml = (await api.get(f"/api/sepa/files/{fid}.xml")).text
     root = ET.fromstring(xml)
-    assert root.find(".//{%s}InstdAmt" % NS_001).text == "119.00"  # type: ignore[union-attr]
+    assert root.find(f".//{{{NS_001}}}InstdAmt").text == "119.00"  # type: ignore[union-attr]
     assert (await api.get("/api/sepa")).json()["transfers"][0]["in_file_at"] is not None
     past = await api.post("/api/sepa/transfers", json={"receipt_ids": [rid], "execution_date": (TODAY - dt.timedelta(days=1)).isoformat()})
     assert past.status_code == 409
@@ -57,7 +57,7 @@ async def test_supplier_transfer_mandate_and_debit(env: Env) -> None:  # noqa: F
     coll = next_business_day(TODAY, 2).isoformat()
     did = (await api.post("/api/sepa/debits", json={"invoice_ids": [inv["id"]], "collection_date": coll})).json()["id"]
     dxml = (await api.get(f"/api/sepa/files/{did}.xml")).text
-    assert ET.fromstring(dxml).find(".//{%s}SeqTp" % NS_008).text == "FRST"  # type: ignore[union-attr]
+    assert ET.fromstring(dxml).find(f".//{{{NS_008}}}SeqTp").text == "FRST"  # type: ignore[union-attr]
     again = (await api.get("/api/sepa")).json()
     assert again["debits"][0]["sequence"] == "RCUR" and again["debits"][0]["in_file_at"] is not None
     mandate = again["mandates"][0]

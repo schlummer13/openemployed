@@ -16,8 +16,8 @@ from tests.pgutil import ADMIN_URL
 from tests.test_invoices_pg import Env, env, setup_basics  # noqa: F401
 
 pytestmark = pytest.mark.skipif(not ADMIN_URL, reason="BACKEND_TEST_ADMIN_URL nicht gesetzt")
-PDF = render_plain_pdf("<h1>Mietvertrag</h1>")
-SIGNED = render_plain_pdf("<h1>qualifiziert signiert</h1>")
+PDF = render_plain_pdf("<h1>Mietvertrag</h1>") if ADMIN_URL else b"%PDF-1.4\n%%EOF\n"
+SIGNED = render_plain_pdf("<h1>qualifiziert signiert</h1>") if ADMIN_URL else b"%PDF-1.4\n%%EOF\n"
 
 
 class FakeQes:

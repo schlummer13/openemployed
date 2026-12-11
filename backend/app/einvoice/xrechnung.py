@@ -93,8 +93,10 @@ def to_xrechnung(cii: bytes, snapshot: dict[str, Any]) -> bytes:
     if pid and PEPPOL_ID.fullmatch(pid):
         scheme, ident = pid.split(":", 1)
         etree.SubElement(comm, q("ram", "URIID"), schemeID=scheme).text = ident
-    else:
+    elif buyer.get("email"):
         etree.SubElement(comm, q("ram", "URIID"), schemeID="EM").text = buyer["email"]
+    else:
+        raise ValueError("Für XRechnung muss beim Kunden entweder eine Peppol-ID oder eine E-Mail-Adresse (BT-49) hinterlegt sein")
     tax = buyer_party.find("ram:SpecifiedTaxRegistration", ns)
     if tax is not None:
         tax.addprevious(comm)
@@ -108,16 +110,19 @@ def check_xrechnung(xml: bytes) -> list[str]:
     """Pflichtangaben der XRechnung (Auszug der BR-DE-Regeln) zusätzlich zur EN-16931-Prüfung."""
     ns = {"ram": "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"}
     root = etree.fromstring(xml)
+    type_code_el = root.find(".//ram:ExchangedDocument/ram:TypeCode", ns)
+    is_credit = type_code_el is not None and (type_code_el.text or "").strip() == "381"
     problems = []
     rules = {
-        "BR-DE-1 Zahlungsanweisungen": ".//ram:SpecifiedTradeSettlementPaymentMeans",
         "BR-DE-2 Verkäuferkontakt": ".//ram:SellerTradeParty/ram:DefinedTradeContact",
         "BR-DE-15 Leitweg-ID": ".//ram:ApplicableHeaderTradeAgreement/ram:BuyerReference",
         "BR-DE-3 Ort des Verkäufers": ".//ram:SellerTradeParty/ram:PostalTradeAddress/ram:CityName",
         "BT-34 elektronische Adresse Verkäufer": ".//ram:SellerTradeParty/ram:URIUniversalCommunication/ram:URIID",
         "BT-49 elektronische Adresse Käufer": ".//ram:BuyerTradeParty/ram:URIUniversalCommunication/ram:URIID",
-        "BR-DE-18 Zahlungsbedingungen": ".//ram:SpecifiedTradePaymentTerms",
     }
+    if not is_credit:
+        rules["BR-DE-1 Zahlungsanweisungen"] = ".//ram:SpecifiedTradeSettlementPaymentMeans"
+        rules["BR-DE-18 Zahlungsbedingungen"] = ".//ram:SpecifiedTradePaymentTerms"
     for rule, path in rules.items():
         el = root.find(path, ns)
         if el is None or (len(el) == 0 and not (el.text or "").strip()):

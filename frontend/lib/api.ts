@@ -44,11 +44,6 @@ export interface CalculateResponse {
   warnings: string[];
 }
 
-export interface HealthResponse {
-  status: "ok" | "degraded";
-  checks: Record<string, boolean>;
-}
-
 export class ApiError extends Error {}
 
 export type Role = "admin" | "accounting" | "advisor" | "employee";
@@ -99,12 +94,6 @@ async function parse<T>(res: Response): Promise<T> {
   return body as T;
 }
 
-export async function getHealth(): Promise<HealthResponse> {
-  const res = await fetch("/api/health", { cache: "no-store" });
-  // 503 enthält ebenfalls einen gültigen Status-Body
-  return (await res.json()) as HealthResponse;
-}
-
 export async function getMe(): Promise<Me | null> {
   const res = await fetch("/api/auth/me", { cache: "no-store" });
   if (res.status === 401) return null;
@@ -142,9 +131,10 @@ export function formatEuro(input: string | number | null | undefined): string {
   return `${negative ? "−" : ""}${grouped},${frac}\u00a0€`;
 }
 
-/** Wandelt deutsche Eingabe ("1.758,50") in API-Format ("1758.50"). */
+/** Wandelt deutsche Eingabe ("1.758,50" oder "1.000") in API-Format ("1758.50" bzw. "1000"). */
 export function toApiDecimal(input: string): string {
   const t = input.trim().replace(/\s/g, "");
   if (t.includes(",")) return t.replace(/\./g, "").replace(",", ".");
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(t)) return t.replace(/\./g, "");
   return t;
 }

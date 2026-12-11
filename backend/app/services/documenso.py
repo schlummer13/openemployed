@@ -119,7 +119,9 @@ class HttpDocumensoClient:
         data = resp.json()
         if isinstance(data, dict):
             if data.get("downloadUrl"):
-                file = await self._client.get(data["downloadUrl"])
+                # Externer Download-Link (z. B. S3): eigenen Client OHNE Documenso-Authorization-Header verwenden
+                async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as dl:
+                    file = await dl.get(str(data["downloadUrl"]))
                 self._check(file)
                 return file.content
             if data.get("data"):

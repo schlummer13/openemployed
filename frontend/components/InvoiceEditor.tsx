@@ -6,7 +6,7 @@ import { Alert, Button, Card, Field, Input, Select, Textarea, inputClass } from 
 import { calculateInvoice, formatEuro, toApiDecimal, type CalculateResponse } from "@/lib/api";
 import { convertPrice, rateOf } from "@/lib/decimal";
 import { api, HttpError } from "@/lib/http";
-import { TAX_CASES, UNITS, type Customer, type Invoice, type InvoiceLine, type Product } from "@/lib/types";
+import { TAX_CASES, UNITS, type Branch, type CompanyProfile, type Customer, type Invoice, type InvoiceLine, type Product } from "@/lib/types";
 
 type Row = InvoiceLine & { key: number; recurring?: boolean };
 
@@ -51,7 +51,10 @@ export function InvoiceEditor({ invoice, offer, kind = "invoice" }: { invoice?: 
   const [validUntil, setValidUntil] = useState(offer?.valid_until ?? inDays(30));
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [smallBusiness, setSmallBusiness] = useState(false);
   const [customerId, setCustomerId] = useState(invoice?.customer_id ?? offer?.customer_id ?? "");
+  const [branchId, setBranchId] = useState(invoice?.branch_id ?? "");
   const [from, setFrom] = useState(invoice?.service_date_from ?? firstOfMonth());
   const [to, setTo] = useState(invoice?.service_date_to ?? lastOfMonth());
   const [dueDays, setDueDays] = useState<string>(invoice ? String(invoice.due_days) : "");
@@ -66,8 +69,17 @@ export function InvoiceEditor({ invoice, offer, kind = "invoice" }: { invoice?: 
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    void api<Customer[]>("GET", "/api/customers").then(setCustomers);
-    void api<Product[]>("GET", "/api/products").then(setProducts);
+    void api<Customer[]>("GET", "/api/customers").then(setCustomers).catch(() => undefined);
+    void api<Product[]>("GET", "/api/products").then(setProducts).catch(() => undefined);
+    void api<{ branches: Branch[] }>("GET", "/api/branches").then((r) => setBranches(r.branches)).catch(() => undefined);
+    void api<CompanyProfile | null>("GET", "/api/company-profile")
+      .then((p) => {
+        if (p?.small_business) {
+          setSmallBusiness(true);
+          setRows((rs) => rs.map((r) => ({ ...r, tax_case: "OUT_KLEINUNTERNEHMER" })));
+        }
+      })
+      .catch(() => undefined);
   }, []);
 
   const customer = customers.find((c) => c.id === customerId);
@@ -77,11 +89,12 @@ export function InvoiceEditor({ invoice, offer, kind = "invoice" }: { invoice?: 
     () =>
       rows.map(({ key: _k, position: _p, recurring, ...r }) => ({
         ...r,
+        tax_case: smallBusiness ? "OUT_KLEINUNTERNEHMER" : r.tax_case,
         ...(isOffer ? { recurring: !!recurring } : {}),
         quantity: toApiDecimal(r.quantity),
         unit_price: toApiDecimal(r.unit_price),
       })),
-    [rows, isOffer],
+    [rows, isOffer, smallBusiness],
   );
 
   // Live-Vorschau mit derselben Berechnung wie bei der Freigabe (Backend)
@@ -111,10 +124,11 @@ export function InvoiceEditor({ invoice, offer, kind = "invoice" }: { invoice?: 
   function addProduct(id: string) {
     const p = products.find((x) => x.id === id);
     if (!p) return;
-    const price = convertPrice(p.price, rateOf(p.tax_case), p.price_basis, mode);
+    const taxCase = smallBusiness ? "OUT_KLEINUNTERNEHMER" : p.tax_case;
+    const price = smallBusiness ? p.price : convertPrice(p.price, rateOf(p.tax_case), p.price_basis, mode);
     setRows((rs) => [
       ...rs,
-      { key: keySeq++, product_id: p.id, description: p.name, quantity: "1", unit_code: p.unit_code, unit_price: toGerman(price), tax_case: p.tax_case, recurring: p.billing === "monthly" },
+      { key: keySeq++, product_id: p.id, description: p.name, quantity: "1", unit_code: p.unit_code, unit_price: toGerman(price), tax_case: taxCase, recurring: p.billing === "monthly" },
     ]);
   }
 
@@ -133,6 +147,7 @@ export function InvoiceEditor({ invoice, offer, kind = "invoice" }: { invoice?: 
       }
       const body = {
         customer_id: customerId,
+        branch_id: branchId || null,
         service_date_from: from || null,
         service_date_to: to || null,
         due_days: dueDays === "" ? null : Number(dueDays),
@@ -182,12 +197,24 @@ export function InvoiceEditor({ invoice, offer, kind = "invoice" }: { invoice?: 
           <Field label="Leistung bis">
             <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
           </Field>
+          {branches.length > 0 && (
+            <Field label="Niederlassung" hint="für Standort-Auswertungen">
+              <Select value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                <option value="">– keine / allgemein –</option>
+                {branches.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
+              </Select>
+            </Field>
+          )}
           <Field label="Zahlungsziel (Tage)" hint={customer ? `Standard des Kunden: ${customer.payment_terms_days}` : undefined}>
             <Input type="number" min={0} max={120} value={dueDays} placeholder={customer ? String(customer.payment_terms_days) : ""} onChange={(e) => setDueDays(e.target.value)} />
           </Field>
           </>)}
           <div className="text-sm text-slate-500 md:col-span-3 md:self-end md:pb-2">
-            {customer ? (mode === "gross" ? "Privatkunde: Preise werden brutto (inkl. USt) eingegeben." : "Firmenkunde: Preise werden netto eingegeben.") : ""}
+            {smallBusiness
+              ? "Kleinunternehmerregelung (§ 19 UStG) aktiv: Alle Positionen werden automatisch ohne Umsatzsteuer (0 %) mit Pflichthinweis abgerechnet."
+              : customer
+                ? (mode === "gross" ? "Privatkunde: Preise werden brutto (inkl. USt) eingegeben." : "Firmenkunde: Preise werden netto eingegeben.")
+                : ""}
           </div>
         </div>
       </Card>
@@ -202,7 +229,7 @@ export function InvoiceEditor({ invoice, offer, kind = "invoice" }: { invoice?: 
             </select>
             <Button
               disabled={!customer}
-              onClick={() => setRows((rs) => [...rs, { key: keySeq++, product_id: null, description: "", quantity: "1", unit_code: "HUR", unit_price: "", tax_case: "OUT_DE_19" }])}
+              onClick={() => setRows((rs) => [...rs, { key: keySeq++, product_id: null, description: "", quantity: "1", unit_code: "HUR", unit_price: "", tax_case: smallBusiness ? "OUT_KLEINUNTERNEHMER" : "OUT_DE_19" }])}
             >
               + Freie Position
             </Button>
@@ -217,8 +244,8 @@ export function InvoiceEditor({ invoice, offer, kind = "invoice" }: { invoice?: 
                   <th className="pb-2 font-medium">Bezeichnung</th>
                   <th className="w-24 pb-2 font-medium">Menge</th>
                   <th className="w-28 pb-2 font-medium">Einheit</th>
-                  <th className="w-36 pb-2 font-medium">Preis {mode === "net" ? "netto" : "brutto"} (€)</th>
-                  <th className="w-24 pb-2 font-medium">USt</th>
+                  <th className="w-36 pb-2 font-medium">{smallBusiness ? "Preis (€)" : `Preis ${mode === "net" ? "netto" : "brutto"} (€)`}</th>
+                  <th className="w-28 pb-2 font-medium">USt</th>
                   {isOffer && <th className="w-20 pb-2 font-medium" title="Monatlich wiederkehrend → wird bei Annahme zum Vertrag">Monatl.</th>}
                   <th className="w-28 pb-2 text-right font-medium">Betrag</th>
                   <th className="w-10" />
@@ -238,9 +265,13 @@ export function InvoiceEditor({ invoice, offer, kind = "invoice" }: { invoice?: 
                       </td>
                       <td className="py-1 pr-2"><Input aria-label="Preis" className="tabular text-right" inputMode="decimal" required placeholder="0,00" value={r.unit_price} onChange={(e) => update(r.key, { unit_price: e.target.value })} /></td>
                       <td className="py-1 pr-2">
-                        <Select aria-label="Steuersatz" value={r.tax_case} onChange={(e) => update(r.key, { tax_case: e.target.value })}>
-                          {TAX_CASES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                        </Select>
+                        {smallBusiness ? (
+                          <span className="inline-block py-1.5 text-xs text-slate-500">0 % (§ 19)</span>
+                        ) : (
+                          <Select aria-label="Steuersatz" value={r.tax_case} onChange={(e) => update(r.key, { tax_case: e.target.value })}>
+                            {TAX_CASES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                          </Select>
+                        )}
                       </td>
                       {isOffer && (
                         <td className="py-2 pr-2 text-center">
@@ -261,11 +292,16 @@ export function InvoiceEditor({ invoice, offer, kind = "invoice" }: { invoice?: 
         {previewError && <div className="mt-3"><Alert>{previewError}</Alert></div>}
         {preview && (
           <dl className="ml-auto mt-4 max-w-xs space-y-1 text-sm tabular">
-            <div className="flex justify-between"><dt className="text-slate-500">Summe netto</dt><dd>{formatEuro(preview.total_net)}</dd></div>
-            {preview.tax_breakdown.map((b) => (
-              <div key={b.rate} className="flex justify-between"><dt className="text-slate-500">USt {b.rate.replace(/\.?0+$/, "")} %</dt><dd>{formatEuro(b.tax_amount)}</dd></div>
-            ))}
+            {!smallBusiness && (
+              <>
+                <div className="flex justify-between"><dt className="text-slate-500">Summe netto</dt><dd>{formatEuro(preview.total_net)}</dd></div>
+                {preview.tax_breakdown.map((b) => (
+                  <div key={`${b.category}-${b.rate}`} className="flex justify-between"><dt className="text-slate-500">USt {b.rate.replace(/\.?0+$/, "")} %</dt><dd>{formatEuro(b.tax_amount)}</dd></div>
+                ))}
+              </>
+            )}
             <div className="flex justify-between border-t border-slate-200 pt-1 font-semibold dark:border-slate-700"><dt>Gesamt</dt><dd>{formatEuro(preview.total_gross)}</dd></div>
+            {smallBusiness && <p className="pt-1 text-xs text-slate-500">Kein Ausweis von Umsatzsteuer, da Kleinunternehmer gemäß § 19 UStG.</p>}
             {preview.warnings.map((w) => <p key={w} className="pt-2 text-xs text-amber-700 dark:text-amber-300">{w}</p>)}
           </dl>
         )}

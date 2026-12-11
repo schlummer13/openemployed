@@ -105,12 +105,18 @@ def bwa_group(chart: str, account: str, acc_type: str | None) -> str | None:
     return None
 
 
-async def _group_sums(conn: AsyncConnection, tenant_id: UUID, chart: str, start: dt.date, end: dt.date) -> dict[str, D]:
+async def _group_sums(
+    conn: AsyncConnection, tenant_id: UUID, chart: str, start: dt.date, end: dt.date, branch_id: UUID | None = None
+) -> dict[str, D]:
+    branch_sql = " AND j.branch_id = :b" if branch_id is not None else ""
+    params: dict[str, Any] = {"t": tenant_id, "s": start, "e": end}
+    if branch_id is not None:
+        params["b"] = branch_id
     rows = await conn.execute(text(
         "SELECT l.account, a.type, SUM(l.credit) - SUM(l.debit) AS amount FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id "
         "LEFT JOIN accounts a ON a.chart = j.chart AND a.number = l.account WHERE j.tenant_id = :t AND j.entry_date BETWEEN :s AND :e "
-        "AND j.closing = false AND COALESCE(a.type, '') IN ('revenue', 'expense') GROUP BY l.account, a.type"),
-        {"t": tenant_id, "s": start, "e": end})
+        f"AND j.closing = false AND COALESCE(a.type, '') IN ('revenue', 'expense'){branch_sql} GROUP BY l.account, a.type"),
+        params)
     out: dict[str, D] = {k: ZERO for k, _ in BWA_ROWS}
     for r in rows:
         g = bwa_group(chart, r.account, r.type)
@@ -141,18 +147,50 @@ def _month_end(d: dt.date) -> dt.date:
     return (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)
 
 
-async def bwa(conn: AsyncConnection, tenant_id: UUID, period: str) -> dict[str, Any]:
+async def bwa(conn: AsyncConnection, tenant_id: UUID, period: str, branch_id: UUID | None = None) -> dict[str, Any]:
+    """BWA (DATEV-Form 01) mit 12-Monats-Verlauf in 1 aggregierten SQL-Abfrage (statt 16)."""
     from app.services.accounting import chart_of
 
     y, m = (int(x) for x in period.split("-"))
     chart = await chart_of(conn, tenant_id)
-    first, last = dt.date(y, m, 1), _month_end(dt.date(y, m, 1))
-    py_first, py_last = dt.date(y - 1, m, 1), _month_end(dt.date(y - 1, m, 1))
+    last = _month_end(dt.date(y, m, 1))
+    earliest = dt.date(y - 1, 1, 1)
+
+    branch_sql = " AND j.branch_id = :b" if branch_id is not None else ""
+    params: dict[str, Any] = {"t": tenant_id, "s": earliest, "e": last}
+    if branch_id is not None:
+        params["b"] = branch_id
+
+    raw_rows = (await conn.execute(text(
+        "SELECT to_char(j.entry_date, 'YYYY-MM') AS ym, l.account, a.type, SUM(l.credit) - SUM(l.debit) AS amount "
+        "FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id "
+        "LEFT JOIN accounts a ON a.chart = j.chart AND a.number = l.account "
+        "WHERE j.tenant_id = :t AND j.entry_date BETWEEN :s AND :e "
+        f"AND j.closing = false AND COALESCE(a.type, '') IN ('revenue', 'expense'){branch_sql} "
+        "GROUP BY 1, l.account, a.type"), params)).all()
+
+    by_month: dict[str, dict[str, D]] = {}
+    for r in raw_rows:
+        g = bwa_group(chart, r.account, r.type)
+        if g is None:
+            g = "other_income" if r.type == "revenue" else "other_costs"
+        bucket = by_month.setdefault(str(r.ym), {k: ZERO for k, _ in BWA_ROWS})
+        bucket[g] += D(r.amount)
+
+    def _sum_months(ym_list: list[str]) -> dict[str, D]:
+        acc: dict[str, D] = {k: ZERO for k, _ in BWA_ROWS}
+        for ym in ym_list:
+            b = by_month.get(ym)
+            if b:
+                for k, v in b.items():
+                    acc[k] += v
+        return _derive(acc)
+
     cols = {
-        "month": _derive(await _group_sums(conn, tenant_id, chart, first, last)),
-        "ytd": _derive(await _group_sums(conn, tenant_id, chart, dt.date(y, 1, 1), last)),
-        "prev_month": _derive(await _group_sums(conn, tenant_id, chart, py_first, py_last)),
-        "prev_ytd": _derive(await _group_sums(conn, tenant_id, chart, dt.date(y - 1, 1, 1), py_last)),
+        "month": _sum_months([f"{y}-{m:02d}"]),
+        "ytd": _sum_months([f"{y}-{mm:02d}" for mm in range(1, m + 1)]),
+        "prev_month": _sum_months([f"{y - 1}-{m:02d}"]),
+        "prev_ytd": _sum_months([f"{y - 1}-{mm:02d}" for mm in range(1, m + 1)]),
     }
     rows = []
     for key, label in BWA_ROWS:
@@ -164,16 +202,16 @@ async def bwa(conn: AsyncConnection, tenant_id: UUID, period: str) -> dict[str, 
         row["delta_month"] = row["month"] - row["prev_month"]
         row["delta_ytd"] = row["ytd"] - row["prev_ytd"]
         rows.append(row)
-    # Monatsverlauf (12 Monate) für das Diagramm
+    # Monatsverlauf (12 Monate) direkt aus der bereits aggregierten Map
     trend = []
     for i in range(11, -1, -1):
         mm = (m - i - 1) % 12 + 1
         yy = y + (m - i - 1) // 12
-        s = dt.date(yy, mm, 1)
-        v = _derive(await _group_sums(conn, tenant_id, chart, s, _month_end(s)))
-        trend.append({"month": f"{yy}-{mm:02d}", "output": v["total_output"], "costs": v["total_costs"] + v["material"],
+        ym = f"{yy}-{mm:02d}"
+        v = _sum_months([ym])
+        trend.append({"month": ym, "output": v["total_output"], "costs": v["total_costs"] + v["material"],
                       "result": v["result"]})
-    return {"period": period, "chart": chart, "rows": rows, "trend": trend,
+    return {"period": period, "chart": chart, "branch_id": str(branch_id) if branch_id else None, "rows": rows, "trend": trend,
             "note": "Vorläufig aus dem Journal (ohne Abschlussbuchungen) – Abgrenzungen und Abschreibungen fallen meist erst "
                     "zum Jahresende an."}
 
@@ -269,18 +307,18 @@ async def set_schedule(conn: AsyncConnection, tenant_id: UUID, *, tax: str, year
     """Vorauszahlungen laut Bescheid (vierteljährlich) – ersetzt noch nicht bezahlte Termine des Jahres."""
     from app.domain.tax_calendar import next_business_day
 
-    if tax not in ("kst", "gewst"):
-        raise ConflictError("Nur Körperschaft- und Gewerbesteuer haben Quartalstermine")
+    if tax not in ("kst", "est", "gewst"):
+        raise ConflictError("Nur Körperschaft-, Einkommen- und Gewerbesteuer haben Quartalstermine")
     await conn.execute(text("DELETE FROM tax_prepayments WHERE tenant_id = :t AND tax = :x AND year = :y AND paid_on IS NULL"),
                        {"t": tenant_id, "x": tax, "y": year})
     if quarterly > 0:
-        for month, day in (KST_DUE if tax == "kst" else GEWST_DUE):
+        for month, day in (KST_DUE if tax in ("kst", "est") else GEWST_DUE):
             due = next_business_day(dt.date(year, month, day))
             await conn.execute(text(
                 "INSERT INTO tax_prepayments (tenant_id, tax, year, due_date, amount, soli, note, created_by) VALUES (:t, :x, :y, :d, :a, "
                 ":s, "
                 "'laut Vorauszahlungsbescheid', :by) ON CONFLICT (tenant_id, tax, due_date) DO NOTHING"),
-                {"t": tenant_id, "x": tax, "y": year, "d": due, "a": quarterly, "s": soli if tax == "kst" else ZERO, "by": actor})
+                {"t": tenant_id, "x": tax, "y": year, "d": due, "a": quarterly, "s": soli if tax in ("kst", "est") else ZERO, "by": actor})
     await audit.record(conn, tenant_id=tenant_id, actor=actor, action="tax.prepayments_set", entity_type="tax", entity_id=f"{tax}-{year}",
                        after={"quarterly": str(quarterly), "soli": str(soli)})
 
@@ -327,9 +365,16 @@ async def pay_prepayment(conn: AsyncConnection, ledger: Any, tenant_id: UUID, pr
         raise ConflictError("Bereits bezahlt gebucht")
     chart = await chart_of(conn, tenant_id)
     amount, soli = D(p["amount"]), D(p["soli"])
-    labels = {"kst": "Körperschaftsteuer-Vorauszahlung", "gewst": "Gewerbesteuer-Vorauszahlung", "ust_svz": "USt-Sondervorauszahlung"}
+    labels = {
+        "kst": "Körperschaftsteuer-Vorauszahlung",
+        "est": "Einkommensteuer-Vorauszahlung",
+        "gewst": "Gewerbesteuer-Vorauszahlung",
+        "ust_svz": "USt-Sondervorauszahlung",
+    }
     if p["tax"] == "kst":
         lines = [Line(acc(chart, "corp_tax"), debit=amount), Line(acc(chart, "soli"), debit=soli)]
+    elif p["tax"] == "est":
+        lines = [Line(acc(chart, "private_tax"), debit=amount + soli)]
     elif p["tax"] == "gewst":
         lines = [Line(acc(chart, "trade_tax"), debit=amount)]
     else:

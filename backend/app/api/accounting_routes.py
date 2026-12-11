@@ -36,24 +36,40 @@ def _guard(fn: Any) -> Any:
 
 
 @router.get("/accounting/journal")
-async def get_journal(request: Request, user: CurrentUser, start: dt.date | None = None, end: dt.date | None = None) -> Any:
+async def get_journal(
+    request: Request,
+    user: CurrentUser,
+    start: dt.date | None = None,
+    end: dt.date | None = None,
+    branch_id: UUID | None = None,
+) -> Any:
     s, e = _range(start, end)
     ledger = request.app.state.ledger
 
     async def fn(conn: Any) -> Any:
         created = await ac.ensure_postings(conn, ledger, tenant())
-        return {"created": created, "chart": await ac.chart_of(conn, tenant()), "entries": await ac.journal(conn, tenant(), s, e)}
+        return {
+            "created": created,
+            "chart": await ac.chart_of(conn, tenant()),
+            "entries": await ac.journal(conn, tenant(), s, e, branch_id=branch_id),
+        }
     return jsonable_encoder(to_ledger_payload(await run(request, _guard(fn))))
 
 
 @router.get("/accounting/balances")
-async def get_balances(request: Request, _u: CurrentUser, start: dt.date | None = None, end: dt.date | None = None) -> Any:
+async def get_balances(
+    request: Request,
+    _u: CurrentUser,
+    start: dt.date | None = None,
+    end: dt.date | None = None,
+    branch_id: UUID | None = None,
+) -> Any:
     s, e = _range(start, end)
     ledger = request.app.state.ledger
 
     async def fn(conn: Any) -> Any:
         await ac.ensure_postings(conn, ledger, tenant())
-        return await ac.balances(conn, tenant(), s, e)
+        return await ac.balances(conn, tenant(), s, e, branch_id=branch_id)
     return jsonable_encoder(to_ledger_payload(await run(request, _guard(fn))))
 
 
@@ -69,18 +85,24 @@ async def get_accounts(request: Request, _u: CurrentUser) -> Any:
 @router.post("/receipts/{receipt_id}/claude-book", include_in_schema=False)
 async def ai_book(request: Request, receipt_id: UUID, user: CurrentUser) -> Any:
     from app.services import receipts as rc
+    from app.services.ledger_client import LedgerError
+    from app.services.masterdata import ConflictError, NotFoundError
 
     provider = getattr(request.app.state, "ai", None)
     if provider is None:
         raise HTTPException(status_code=503, detail="KI ist nicht eingerichtet (OLLAMA_URL für lokale KI) – Beleg regelbasiert buchen")
     ledger = request.app.state.ledger
-
-    async def fn(conn: Any) -> Any:
-        try:
-            return await ac.book_receipt_with_ai(conn, ledger, provider, tenant(), receipt_id, user.email)
-        except (rc.ReceiptError, rc.ReceiptStateError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return jsonable_encoder(to_ledger_payload(await run(request, _guard(fn))))
+    try:
+        out = await ac.book_receipt_with_ai_detached(request.app.state.engine, ledger, provider, tenant(), receipt_id, user.email)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ac.AccountingError, rc.ReceiptError, rc.ReceiptStateError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LedgerError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return jsonable_encoder(to_ledger_payload(out))
 
 
 @router.get("/gobd/export")

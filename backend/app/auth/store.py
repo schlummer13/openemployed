@@ -5,8 +5,10 @@ Sitzungs-Token werden nur als SHA-256-Hash gespeichert; der Klartext existiert n
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import hashlib
+import ipaddress
 import secrets
 from dataclasses import dataclass
 from typing import Protocol
@@ -18,6 +20,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.auth.google import GoogleIdentity
 
 
+def _clean_ip(ip: str | None) -> str | None:
+    if not ip:
+        return None
+    try:
+        return str(ipaddress.ip_address(ip.strip()))
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class User:
     id: UUID
@@ -27,6 +38,7 @@ class User:
     role: str = "admin"
     via_api_key: bool = False
     permissions: tuple[tuple[str, str], ...] = ()
+    tenant_id: UUID | None = None
 
     def can(self, area: str, level: str = "read") -> bool:
         perms = dict(self.permissions)
@@ -93,6 +105,9 @@ class PostgresAuthStore:
                     "VALUES (:t, :sub, :email, :name, :pic, :role, :prov, now()) RETURNING id, active, google_sub"),
                     {"t": self._tenant_id, "sub": sub, "email": email, "name": name, "pic": picture, "role": role, "prov": provider})).one()
             else:
+                # Gesperrte Benutzer nie vor der Prüfung verändern
+                if not row.active:
+                    return None
                 # eingeladenes Konto (Kennung invite:…) übernimmt beim ersten SSO-Login die Kennung des Anbieters
                 new_sub = sub if row.google_sub.startswith("invite:") or row.google_sub == sub else row.google_sub
                 if new_sub != sub and not row.google_sub.startswith("invite:"):
@@ -108,44 +123,63 @@ class PostgresAuthStore:
 
     async def get_user(self, user_id: UUID) -> User | None:
         async with self._engine.connect() as conn:
-            r = (await conn.execute(text("SELECT id, email, name, picture_url, role, active FROM users WHERE id = :id"),
+            r = (await conn.execute(text("SELECT id, email, name, picture_url, role, active, tenant_id FROM users WHERE id = :id"),
                                     {"id": user_id})).one_or_none()
         if r is None or not r.active:
             return None
-        return User(id=r.id, email=r.email, name=r.name, picture=r.picture_url, role=r.role)
+        return User(id=r.id, email=r.email, name=r.name, picture=r.picture_url, role=r.role, tenant_id=r.tenant_id)
 
     async def password_login(self, email: str, password: str, totp_code: str | None) -> tuple[str, User | None]:
         """Rückgabe (Status, Benutzer): ok | invalid | locked | totp_required | totp_invalid | totp_setup."""
-        from app.auth.passwords import verify_password, verify_totp
+        from app.auth.passwords import decrypt_totp_secret, verify_password, verify_totp_step
         from app.core.config import get_settings
 
         async with self._engine.begin() as conn:
-            r = (await conn.execute(text(
-                "SELECT id, password_hash, totp_secret, totp_enabled, active, failed_logins, locked_until > now() AS locked FROM users "
-                "WHERE tenant_id = :t AND email = :e FOR UPDATE"), {"t": self._tenant_id, "e": email})).one_or_none()
+            # Optional totp_last_step (Migration 0051) – rückwärtskompatibel falls Spalte noch fehlt
+            has_step = bool(await conn.scalar(text(
+                "SELECT 1 FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'totp_last_step'")))
+            q = (
+                "SELECT id, password_hash, totp_secret, totp_enabled, active, failed_logins, locked_until > now() AS locked, "
+                "totp_last_step FROM users WHERE tenant_id = :t AND email = :e FOR UPDATE"
+                if has_step
+                else "SELECT id, password_hash, totp_secret, totp_enabled, active, failed_logins, locked_until > now() AS locked, "
+                "NULL::bigint AS totp_last_step FROM users WHERE tenant_id = :t AND email = :e FOR UPDATE"
+            )
+            r = (await conn.execute(text(q), {"t": self._tenant_id, "e": email})).one_or_none()
             if r is not None and r.locked:
                 return "locked", None
-            ok = verify_password(password, r.password_hash if r else None)
+            ok = await asyncio.to_thread(verify_password, password, r.password_hash if r else None)
             if r is None or not ok or not r.active:
                 if r is not None:
                     await conn.execute(text(
                         "UPDATE users SET failed_logins = failed_logins + 1, locked_until = CASE WHEN failed_logins + 1 >= 5 "
                         "THEN now() + interval '15 minutes' END WHERE id = :id"), {"id": r.id})
                 return "invalid", None
+            matched_step: int | None = None
             if r.totp_enabled:
                 if not totp_code:
                     return "totp_required", None
-                if not verify_totp(r.totp_secret, totp_code):
-                    await conn.execute(text("UPDATE users SET failed_logins = failed_logins + 1 WHERE id = :id"), {"id": r.id})
+                secret = decrypt_totp_secret(r.totp_secret)
+                matched_step = verify_totp_step(secret, totp_code, last_step=r.totp_last_step) if secret else None
+                if matched_step is None:
+                    await conn.execute(text(
+                        "UPDATE users SET failed_logins = failed_logins + 1, locked_until = CASE WHEN failed_logins + 1 >= 5 "
+                        "THEN now() + interval '15 minutes' END WHERE id = :id"), {"id": r.id})
                     return "totp_invalid", None
-            await conn.execute(text("UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = now() WHERE id = :id"),
-                               {"id": r.id})
+            if has_step and matched_step is not None:
+                await conn.execute(text(
+                    "UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = now(), totp_last_step = :st WHERE id = :id"),
+                    {"id": r.id, "st": matched_step})
+            else:
+                await conn.execute(text("UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = now() WHERE id = :id"),
+                                   {"id": r.id})
             needs_setup = get_settings().auth_require_2fa and not r.totp_enabled
         user = await self.get_user(r.id)
         return ("totp_setup" if needs_setup else "ok"), user
 
     async def create_session(self, user: User, *, ip: str | None, user_agent: str | None) -> str:
         token = new_token()
+        safe_ip = _clean_ip(ip)
         async with self._engine.begin() as conn:
             await conn.execute(
                 text(
@@ -155,7 +189,7 @@ class PostgresAuthStore:
                     """
                 ),
                 {"id": uuid4(), "hash": hash_token(token), "user_id": user.id, "max_age": self._max_age,
-                 "ip": ip, "ua": (user_agent or "")[:500]},
+                 "ip": safe_ip, "ua": (user_agent or "")[:500]},
             )
             await conn.execute(
                 text(
@@ -164,18 +198,19 @@ class PostgresAuthStore:
                     VALUES (:tenant_id, :actor, 'user', 'auth.login', 'user', :uid, CAST(:ip AS inet), :ua)
                     """
                 ),
-                {"tenant_id": self._tenant_id, "actor": user.email, "uid": str(user.id), "ip": ip,
+                {"tenant_id": self._tenant_id, "actor": user.email, "uid": str(user.id), "ip": safe_ip,
                  "ua": (user_agent or "")[:500]},
             )
         return token
 
     async def resolve_session(self, token: str) -> User | None:
-        async with self._engine.begin() as conn:
+        async with self._engine.connect() as conn:
             row = (
                 await conn.execute(
                     text(
                         """
-                        SELECT s.id AS session_id, s.last_seen_at, u.id, u.email, u.name, u.picture_url, u.role
+                        SELECT s.id AS session_id, s.last_seen_at < now() - interval '5 minutes' AS stale,
+                               u.id, u.email, u.name, u.picture_url, u.role, u.tenant_id
                           FROM user_sessions s JOIN users u ON u.id = s.user_id
                          WHERE s.token_hash = :hash
                            AND s.revoked_at IS NULL
@@ -187,17 +222,16 @@ class PostgresAuthStore:
                     {"hash": hash_token(token), "idle": self._idle},
                 )
             ).one_or_none()
-            if row is None:
-                return None
-            # „zuletzt gesehen“ höchstens alle 5 Minuten schreiben
-            await conn.execute(
-                text(
-                    "UPDATE user_sessions SET last_seen_at = now() "
-                    "WHERE id = :id AND last_seen_at < now() - interval '5 minutes'"
-                ),
-                {"id": row.session_id},
-            )
-        return User(id=row.id, email=row.email, name=row.name, picture=row.picture_url, role=row.role)
+        if row is None:
+            return None
+        if row.stale:
+            # „zuletzt gesehen“ höchstens alle 5 Minuten in eigener Transaktion schreiben
+            async with self._engine.begin() as conn:
+                await conn.execute(
+                    text("UPDATE user_sessions SET last_seen_at = now() WHERE id = :id AND last_seen_at < now() - interval '5 minutes'"),
+                    {"id": row.session_id},
+                )
+        return User(id=row.id, email=row.email, name=row.name, picture=row.picture_url, role=row.role, tenant_id=row.tenant_id)
 
     async def revoke_session(self, token: str, *, actor: str | None) -> None:
         async with self._engine.begin() as conn:

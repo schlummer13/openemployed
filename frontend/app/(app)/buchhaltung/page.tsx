@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useFeedback } from "@/components/Feedback";
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "@/components/Icon";
 import { Alert, Badge, Button, Card, Empty, Field, Input, PageHeader, Select, Stat, Table, Tabs } from "@/components/ui";
 import { formatEuro } from "@/lib/api";
-import { api, formatDate, HttpError, todayIso } from "@/lib/http";
+import { api, formatDate, HttpError, todayIso, upload as uploadFile } from "@/lib/http";
+import type { Branch } from "@/lib/types";
 
 interface Candidate { invoice_id: string; number: string; customer_name: string; total_open: string; exact: boolean; by_reference: boolean }
 interface Tx { id: string; source: string; booked_on: string; amount: string; counterparty: string | null; reference: string | null; status: "open" | "matched" | "ignored"; candidates: Candidate[]; receipt_candidates?: { receipt_id: string; supplier_name: string; invoice_number: string | null; description: string; amount: string; by_reference: boolean; by_name: boolean }[] }
@@ -30,8 +32,23 @@ export default function AccountingPage() {
   const fb = useFeedback();
   const [tab, setTab] = useState<"journal" | "bank" | "datev">("journal");
   const [error, setError] = useState<string | null>(null);
-  const setNotice = (m: string | null) => { if (m) fb.toast(m); };
+  const setNotice = useCallback((m: string | null) => { if (m) fb.toast(m); }, [fb]);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const t = p.get("tab");
+    if (t === "bank" || t === "datev" || t === "journal") setTab(t);
+    const connected = p.get("connected");
+    const obErr = p.get("ob_error");
+    if (connected) {
+      fb.toast(`${connected} Bankkonto/-konten per Open Banking verbunden. Du kannst jetzt Umsätze abrufen.`);
+      window.history.replaceState(null, "", "/buchhaltung?tab=bank");
+    } else if (obErr) {
+      setError(`Open Banking: ${obErr}`);
+      window.history.replaceState(null, "", "/buchhaltung?tab=bank");
+    }
+  }, [fb]);
 
   async function act(fn: () => Promise<void>) {
     setBusy(true); setError(null); setNotice(null);
@@ -56,11 +73,7 @@ function Bank({ act, busy, setNotice }: Props) {
   useEffect(load, [load]);
 
   const upload = (file: File) => act(async () => {
-    const fd = new FormData();
-    fd.append("file", file);
-    const res = await fetch("/api/bank/import", { method: "POST", body: fd });
-    const body = (await res.json().catch(() => ({}))) as { rows?: number; new?: number; duplicates?: number; auto_matched?: number; detail?: string };
-    if (!res.ok) throw new Error(body.detail ?? `Fehler ${res.status}`);
+    const body = await uploadFile<{ rows?: number; new?: number; duplicates?: number; auto_matched?: number }>("/api/bank/import", file);
     setNotice(`${body.rows} Umsätze gelesen, ${body.new} neu, ${body.duplicates} bereits vorhanden, ${body.auto_matched} automatisch zugeordnet.`);
     load();
   });
@@ -213,16 +226,56 @@ function Datev({ act, busy, setNotice }: Props) {
 }
 
 
-interface Connection { id: string; label: string; bank_code: string; server_url: string; login_name: string; iban: string; last_sync_at: string | null }
+interface Connection {
+  id: string;
+  label: string;
+  kind: "fints" | "enable_banking" | "gocardless" | "wise" | "file";
+  provider?: string;
+  aspsp_name?: string | null;
+  aspsp_country?: string | null;
+  psu_type?: string | null;
+  bank_code: string | null;
+  server_url: string | null;
+  login_name: string | null;
+  iban: string | null;
+  consent_valid_until?: string | null;
+  last_sync_at: string | null;
+}
+interface OpenBankingStatus {
+  enable_banking: boolean;
+  gocardless: boolean;
+  wise: boolean;
+  fints: boolean;
+  psd2_ready: boolean;
+  default_provider: string | null;
+  popular_banks: { name: string; country: string; hint: string }[];
+}
+interface ObBank { id: string; name: string; country: string; bic: string | null; provider: string; max_consent_days: number }
 interface FintsResult { status: "ok" | "tan"; token?: string; challenge?: string; decoupled?: boolean; challenge_html?: string | null; new?: number; rows?: number; auto_matched?: number }
+
+const PROVIDER_LABEL: Record<string, string> = {
+  enable_banking: "Open Banking (PSD2)",
+  gocardless: "GoCardless (PSD2)",
+  wise: "Wise API",
+  fints: "FinTS / HBCI",
+};
 
 function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () => void }) {
   const fb = useFeedback();
-  const [data, setData] = useState<{ connections: Connection[]; fints_ready: boolean } | null>(null);
-  const [form, setForm] = useState<{ label: string; bank_code: string; server_url: string; login_name: string; iban: string } | null>(null);
+  const [data, setData] = useState<{ connections: Connection[]; expiring: { id: string; label: string; expired: boolean; days_left: number }[]; fints_ready: boolean; open_banking: OpenBankingStatus } | null>(null);
+  const [mode, setMode] = useState<null | "psd2" | "wise" | "fints">(null);
+  const [form, setForm] = useState({ label: "", bank_code: "", server_url: "", login_name: "", iban: "" });
+  const [wiseForm, setWiseForm] = useState({ label: "Wise Geschäftskonto", api_token: "", currency: "EUR", iban: "" });
+  const [psd2, setPsd2] = useState({ country: "DE", q: "", psu_type: "business" as "business" | "personal", aspsp_name: "" });
+  const [banks, setBanks] = useState<ObBank[]>([]);
+  const [searching, setSearching] = useState(false);
   const [sync, setSync] = useState<{ id: string; label: string; pin: string; days: number } | null>(null);
   const [tan, setTan] = useState<{ token: string; challenge: string; decoupled: boolean; value: string } | null>(null);
-  const load = useCallback(() => { void api<{ connections: Connection[]; fints_ready: boolean }>("GET", "/api/bank/connections").then(setData); }, []);
+  const load = useCallback(() => {
+    void api<{ connections: Connection[]; expiring: { id: string; label: string; expired: boolean; days_left: number }[]; fints_ready: boolean; open_banking: OpenBankingStatus }>("GET", "/api/bank/connections")
+      .then(setData)
+      .catch(() => undefined);
+  }, []);
   useEffect(load, [load]);
 
   function finish(r: FintsResult) {
@@ -232,45 +285,212 @@ function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () 
     load(); onSynced();
   }
 
+  const searchBanks = async (country: string, q: string) => {
+    setSearching(true);
+    try {
+      const r = await api<{ banks: ObBank[] }>("GET", `/api/bank/open-banking/banks?country=${encodeURIComponent(country)}&q=${encodeURIComponent(q)}`);
+      setBanks(r.banks);
+    } catch (e) {
+      fb.toast(e instanceof HttpError ? e.message : "Bankensuche fehlgeschlagen", "error");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const startPsd2 = (aspspName: string, country = psd2.country, psuType = psd2.psu_type, provider?: string) =>
+    act(async () => {
+      const r = await api<{ auth_url: string }>("POST", "/api/bank/open-banking/connect", {
+        aspsp_name: aspspName,
+        country,
+        psu_type: psuType,
+        ...(provider ? { provider } : {}),
+      });
+      window.location.assign(r.auth_url);
+    });
+
+  const syncOpenBanking = (c: Connection) =>
+    act(async () => {
+      const r = await api<{ rows: number; new: number; auto_matched: number; balance?: string }>("POST", `/api/bank/connections/${c.id}/sync`, { days: 90 });
+      setNotice(`${c.label}: ${r.rows} Umsätze geprüft, ${r.new} neu, ${r.auto_matched} automatisch zugeordnet${r.balance ? ` · Saldo ${formatEuro(r.balance)}` : ""}.`);
+      load(); onSynced();
+    });
+
+  const ob = data?.open_banking;
+
   return (
     <Card className="mb-4">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="font-semibold">Onlinebanking (FinTS/HBCI)</h2>
-          <p className="text-xs text-slate-500">Für jede deutsche Bank mit Onlinebanking. Die PIN wird bei jedem Abruf eingegeben und nie gespeichert.</p>
+          <h2 className="font-semibold">Bankverbindungen (Open Banking / PSD2, Wise &amp; FinTS)</h2>
+          <p className="text-xs text-slate-500">Direktanbindung für Banken ohne FinTS wie <strong>N26, Revolut, Qonto, Vivid &amp; Wise</strong> (per PSD2 / Open Banking oder API-Token) sowie klassische deutsche Banken (FinTS/HBCI).</p>
         </div>
-        {!form && <Button onClick={() => setForm({ label: "", bank_code: "", server_url: "", login_name: "", iban: "" })}>+ Bankverbindung</Button>}
+        <div className="flex flex-wrap gap-1.5">
+          <Button variant={mode === "psd2" ? "primary" : "secondary"} onClick={() => setMode(mode === "psd2" ? null : "psd2")}>+ Open Banking (N26, Revolut …)</Button>
+          <Button variant={mode === "wise" ? "primary" : "secondary"} onClick={() => setMode(mode === "wise" ? null : "wise")}>+ Wise API</Button>
+          <Button variant={mode === "fints" ? "primary" : "secondary"} onClick={() => setMode(mode === "fints" ? null : "fints")}>+ FinTS</Button>
+        </div>
       </div>
-      {data && !data.fints_ready && <div className="mb-3"><Alert kind="warning">Für den Abruf ist eine bei der Deutschen Kreditwirtschaft registrierte FinTS-Produkt-ID nötig (kostenlos): <code>FINTS_PRODUCT_ID</code> in der .env setzen. Bis dahin Kontoauszüge als CAMT.053 oder MT940 aus dem Onlinebanking exportieren und oben importieren.</Alert></div>}
-      {(data?.connections ?? []).length > 0 && (
-        <ul className="mb-2 divide-y divide-slate-100 text-sm dark:divide-slate-800">
-          {data!.connections.map((c) => (
-            <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-              <span><strong>{c.label}</strong> <span className="text-xs text-slate-500">{c.iban.replace(/(.{4})/g, "$1 ").trim()} · BLZ {c.bank_code}{c.last_sync_at ? ` · zuletzt ${new Date(c.last_sync_at).toLocaleString("de-DE")}` : ""}</span></span>
-              <span className="flex gap-2">
-                <Button className="!px-2.5 !h-7 !py-0 !text-xs" variant="primary" disabled={busy || !data?.fints_ready} onClick={() => { setTan(null); setSync({ id: c.id, label: c.label, pin: "", days: 30 }); }}>Umsätze abrufen</Button>
-                <Button className="!px-2.5 !h-7 !py-0 !text-xs" variant="ghost" onClick={() => act(async () => { if (!await fb.confirm(`Bankverbindung „${c.label}“ entfernen? Bereits importierte Umsätze bleiben erhalten.`)) return; await api("DELETE", `/api/bank/connections/${c.id}`); load(); })}>entfernen</Button>
-              </span>
-            </li>
+
+      {(data?.expiring ?? []).length > 0 && (
+        <div className="mb-3 space-y-1.5">
+          {data!.expiring.map((ex) => (
+            <Alert key={ex.id} kind={ex.expired ? "error" : "warning"}>
+              PSD2-Freigabe für <strong>{ex.label}</strong> {ex.expired ? "ist abgelaufen" : `läuft in ${ex.days_left} Tagen ab`} – bitte über „Freigabe erneuern“ neu autorisieren.
+            </Alert>
           ))}
+        </div>
+      )}
+
+      {(data?.connections ?? []).length > 0 && (
+        <ul className="mb-3 divide-y divide-slate-100 text-sm dark:divide-slate-800">
+          {data!.connections.map((c) => {
+            const isOb = c.kind === "enable_banking" || c.kind === "gocardless" || c.kind === "wise";
+            const expDate = c.consent_valid_until ? new Date(c.consent_valid_until) : null;
+            const daysLeft = expDate ? Math.ceil((expDate.getTime() - Date.now()) / 86_400_000) : null;
+            const expired = daysLeft !== null && daysLeft <= 0;
+            return (
+              <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <span className="min-w-0">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <strong>{c.label}</strong>
+                    <Badge tone={isOb ? "blue" : "slate"}>{PROVIDER_LABEL[c.kind] ?? c.kind}</Badge>
+                    {daysLeft !== null && (
+                      <Badge tone={expired ? "red" : daysLeft <= 14 ? "amber" : "green"}>
+                        {expired ? "Freigabe abgelaufen" : `Consent noch ${daysLeft} Tage`}
+                      </Badge>
+                    )}
+                  </span>
+                  <span className="block text-xs text-slate-500">
+                    {c.iban ? c.iban.replace(/(.{4})/g, "$1 ").trim() : "ohne IBAN"}
+                    {c.bank_code ? ` · BLZ ${c.bank_code}` : ""}
+                    {c.last_sync_at ? ` · zuletzt ${new Date(c.last_sync_at).toLocaleString("de-DE")}` : ""}
+                  </span>
+                </span>
+                <span className="flex flex-wrap gap-2">
+                  {isOb ? (
+                    <>
+                      <Button className="!px-2.5 !h-7 !py-0 !text-xs" variant="primary" disabled={busy || expired} onClick={() => void syncOpenBanking(c)}>Umsätze abrufen</Button>
+                      {(c.kind === "enable_banking" || c.kind === "gocardless") && c.aspsp_name && (
+                        <Button className="!px-2.5 !h-7 !py-0 !text-xs" disabled={busy} onClick={() => void startPsd2(c.aspsp_name!, c.aspsp_country || "DE", (c.psu_type as "business" | "personal") || "business", c.kind)}>
+                          Freigabe erneuern
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    <Button className="!px-2.5 !h-7 !py-0 !text-xs" variant="primary" disabled={busy || !data?.fints_ready} onClick={() => { setTan(null); setSync({ id: c.id, label: c.label, pin: "", days: 30 }); }}>Umsätze abrufen</Button>
+                  )}
+                  <Button className="!px-2.5 !h-7 !py-0 !text-xs" variant="ghost" onClick={() => act(async () => { if (!await fb.confirm(`Bankverbindung „${c.label}“ entfernen? Bereits importierte Umsätze bleiben erhalten.`)) return; await api("DELETE", `/api/bank/connections/${c.id}`); load(); })}>entfernen</Button>
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
-      {form && (
-        <form className="mt-2 grid gap-3 md:grid-cols-3" onSubmit={(e) => { e.preventDefault(); void act(async () => { await api("POST", "/api/bank/connections", form); setForm(null); load(); }); }}>
-          <Field label="Bezeichnung"><Input required placeholder="z. B. Sparkasse Geschäftskonto" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} /></Field>
-          <Field label="IBAN"><Input required value={form.iban} onChange={(e) => setForm({ ...form, iban: e.target.value.toUpperCase() })} /></Field>
-          <Field label="Bankleitzahl"><Input required inputMode="numeric" maxLength={8} value={form.bank_code} onChange={(e) => setForm({ ...form, bank_code: e.target.value })} /></Field>
-          <Field label="FinTS-Server-URL" hint="steht auf der Website der Bank (z. B. „HBCI/FinTS-Zugang“)"><Input required placeholder="https://…" value={form.server_url} onChange={(e) => setForm({ ...form, server_url: e.target.value })} /></Field>
-          <Field label="Anmeldename / Legitimations-ID"><Input required autoComplete="off" value={form.login_name} onChange={(e) => setForm({ ...form, login_name: e.target.value })} /></Field>
-          <div className="flex items-end gap-2"><Button type="submit" variant="primary" disabled={busy}>Speichern</Button><Button onClick={() => setForm(null)}>Abbrechen</Button></div>
+
+      {mode === "psd2" && (
+        <div className="mt-2 space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 dark:border-white/10 dark:bg-white/[0.02]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">Open Banking / PSD2 (Enable Banking oder GoCardless)</h3>
+              <p className="text-xs text-slate-500">Unterstützt N26, Revolut, Qonto, Vivid, Kontist, Finom sowie über 2.500 europäische Banken über lizenzierte PSD2-Schnittstellen (alle 90 Tage per App-Freigabe verlängerbar).</p>
+            </div>
+            <Button className="!px-2.5 !h-7 !py-0 !text-xs" onClick={() => setMode(null)}>Schließen</Button>
+          </div>
+          {!ob?.psd2_ready ? (
+            <Alert kind="info">
+              Für die automatische PSD2-Anbindung (z. B. N26) bitte einmalig <strong>Enable Banking</strong> (kostenlos für eigene Konten unter enablebanking.com) oder <strong>GoCardless</strong> unter{" "}
+              <Link href="/einstellungen/system" className="font-medium underline">System &amp; Integrationen → Banking &amp; PSD2</Link> hinterlegen. Bis dahin funktioniert der N26-CSV-Export oben direkt per Klick.
+            </Alert>
+          ) : (
+            <>
+              <div className="grid gap-3 sm:grid-cols-4">
+                <Field label="Land">
+                  <Select value={psd2.country} onChange={(e) => setPsd2({ ...psd2, country: e.target.value })}>
+                    {[["DE", "Deutschland"], ["AT", "Österreich"], ["CH", "Schweiz"], ["NL", "Niederlande"], ["FR", "Frankreich"], ["BE", "Belgien"], ["LT", "Litauen (Revolut)"], ["IE", "Irland"]].map(([c, l]) => (
+                      <option key={c} value={c}>{l} ({c})</option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Kontotyp">
+                  <Select value={psd2.psu_type} onChange={(e) => setPsd2({ ...psd2, psu_type: e.target.value as "business" | "personal" })}>
+                    <option value="business">Geschäftskonto</option>
+                    <option value="personal">Privatkonto</option>
+                  </Select>
+                </Field>
+                <Field label="Bank suchen" className="sm:col-span-2">
+                  <div className="flex gap-2">
+                    <Input placeholder="z. B. N26, Revolut, Qonto, Vivid …" value={psd2.q} onChange={(e) => setPsd2({ ...psd2, q: e.target.value })}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void searchBanks(psd2.country, psd2.q); } }} />
+                    <Button type="button" disabled={searching} onClick={() => void searchBanks(psd2.country, psd2.q)}>{searching ? "Suche …" : "Suchen"}</Button>
+                  </div>
+                </Field>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-slate-500">Schnellsuche:</span>
+                {["N26", "Revolut", "Qonto", "Vivid", "Kontist", "Finom"].map((name) => (
+                  <button key={name} type="button" onClick={() => { setPsd2((s) => ({ ...s, q: name })); void searchBanks(psd2.country, name); }}
+                    className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 hover:border-brand-500 dark:border-white/10 dark:bg-slate-900">{name}</button>
+                ))}
+              </div>
+              {banks.length > 0 && (
+                <ul className="max-h-56 divide-y divide-slate-200/70 overflow-y-auto rounded-lg border border-slate-200/70 bg-white text-sm dark:divide-white/5 dark:border-white/10 dark:bg-slate-900">
+                  {banks.map((b) => (
+                    <li key={`${b.provider}-${b.id}`} className="flex items-center justify-between gap-2 px-3 py-2">
+                      <span className="min-w-0 truncate">
+                        <strong>{b.name}</strong> {b.bic && <span className="font-mono text-xs text-slate-400">· {b.bic}</span>}
+                        <span className="ml-2 text-xs text-slate-400">({b.country}, Consent {b.max_consent_days} Tage)</span>
+                      </span>
+                      <Button className="!px-2.5 !h-7 !py-0 !text-xs" variant="primary" disabled={busy} onClick={() => void startPsd2(b.id, b.country, psd2.psu_type, b.provider)}>Verbinden →</Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {mode === "wise" && (
+        <form className="mt-2 grid gap-3 rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 md:grid-cols-4 dark:border-white/10 dark:bg-white/[0.02]"
+          onSubmit={(e) => { e.preventDefault(); void act(async () => { await api("POST", "/api/bank/open-banking/wise", { ...wiseForm, iban: wiseForm.iban || null }); setWiseForm({ label: "Wise Geschäftskonto", api_token: "", currency: "EUR", iban: "" }); setMode(null); setNotice("Wise-Konto verbunden."); load(); }); }}>
+          <div className="md:col-span-4">
+            <h3 className="text-sm font-semibold">Wise Geschäftskonto (Direkt-API)</h3>
+            <p className="text-xs text-slate-500">In Wise unter Einstellungen → API-Token ein <strong>Read-Only-Token</strong> erstellen. Kein 90-Tage-Consent-Ablauf erforderlich.</p>
+          </div>
+          <Field label="Bezeichnung"><Input required value={wiseForm.label} onChange={(e) => setWiseForm({ ...wiseForm, label: e.target.value })} /></Field>
+          <Field label="Read-Only API-Token" className="md:col-span-2"><Input required type="password" autoComplete="off" value={wiseForm.api_token} onChange={(e) => setWiseForm({ ...wiseForm, api_token: e.target.value })} /></Field>
+          <Field label="Währung">
+            <Select value={wiseForm.currency} onChange={(e) => setWiseForm({ ...wiseForm, currency: e.target.value })}>
+              {["EUR", "USD", "GBP", "CHF"].map((cur) => <option key={cur} value={cur}>{cur}</option>)}
+            </Select>
+          </Field>
+          <div className="flex items-end gap-2 md:col-span-4">
+            <Button type="submit" variant="primary" disabled={busy}>Wise verbinden</Button>
+            <Button type="button" onClick={() => setMode(null)}>Abbrechen</Button>
+          </div>
         </form>
       )}
+
+      {mode === "fints" && (
+        <div className="mt-2 space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 dark:border-white/10 dark:bg-white/[0.02]">
+          {data && !data.fints_ready && <Alert kind="warning">Für FinTS ist eine bei der Deutschen Kreditwirtschaft registrierte Produkt-ID nötig (<code>FINTS_PRODUCT_ID</code> unter System &amp; Integrationen → Banking &amp; PSD2).</Alert>}
+          <form className="grid gap-3 md:grid-cols-3" onSubmit={(e) => { e.preventDefault(); void act(async () => { await api("POST", "/api/bank/connections", form); setForm({ label: "", bank_code: "", server_url: "", login_name: "", iban: "" }); setMode(null); load(); }); }}>
+            <Field label="Bezeichnung"><Input required placeholder="z. B. Sparkasse Geschäftskonto" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} /></Field>
+            <Field label="IBAN"><Input required value={form.iban} onChange={(e) => setForm({ ...form, iban: e.target.value.toUpperCase() })} /></Field>
+            <Field label="Bankleitzahl"><Input required inputMode="numeric" maxLength={8} value={form.bank_code} onChange={(e) => setForm({ ...form, bank_code: e.target.value })} /></Field>
+            <Field label="FinTS-Server-URL" hint="steht auf der Website der Bank (z. B. „HBCI/FinTS-Zugang“)"><Input required placeholder="https://…" value={form.server_url} onChange={(e) => setForm({ ...form, server_url: e.target.value })} /></Field>
+            <Field label="Anmeldename / Legitimations-ID"><Input required autoComplete="off" value={form.login_name} onChange={(e) => setForm({ ...form, login_name: e.target.value })} /></Field>
+            <div className="flex items-end gap-2"><Button type="submit" variant="primary" disabled={busy}>Speichern</Button><Button type="button" onClick={() => setMode(null)}>Abbrechen</Button></div>
+          </form>
+        </div>
+      )}
+
       {sync && !tan && (
         <form className="mt-3 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700" onSubmit={(e) => { e.preventDefault(); const s = sync; void act(async () => { const r = await api<FintsResult>("POST", `/api/bank/connections/${s.id}/fints`, { pin: s.pin, days: s.days }); setSync({ ...s, pin: "" }); finish(r); }); }}>
           <Field label={`PIN für ${sync.label}`}><Input type="password" required autoComplete="off" value={sync.pin} onChange={(e) => setSync({ ...sync, pin: e.target.value })} /></Field>
           <Field label="Zeitraum (Tage)"><Input type="number" min={1} max={90} value={sync.days} onChange={(e) => setSync({ ...sync, days: Number(e.target.value) })} /></Field>
           <Button type="submit" variant="primary" disabled={busy || !sync.pin}>Abrufen</Button>
-          <Button onClick={() => setSync(null)}>Abbrechen</Button>
+          <Button type="button" onClick={() => setSync(null)}>Abbrechen</Button>
         </form>
       )}
       {tan && (
@@ -278,7 +498,7 @@ function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () 
           <p className="text-sm font-medium">{tan.challenge}</p>
           {tan.decoupled ? <p className="text-xs text-slate-500">Bitte in der Banking-App freigeben und dann bestätigen.</p>
             : <Field label="TAN"><Input required autoComplete="one-time-code" value={tan.value} onChange={(e) => setTan({ ...tan, value: e.target.value })} /></Field>}
-          <div className="flex gap-2"><Button type="submit" variant="primary" disabled={busy}>{tan.decoupled ? "In der App freigegeben" : "TAN senden"}</Button><Button onClick={() => { setTan(null); setSync(null); }}>Abbrechen</Button></div>
+          <div className="flex gap-2"><Button type="submit" variant="primary" disabled={busy}>{tan.decoupled ? "In der App freigegeben" : "TAN senden"}</Button><Button type="button" onClick={() => { setTan(null); setSync(null); }}>Abbrechen</Button></div>
         </form>
       )}
     </Card>
@@ -295,16 +515,23 @@ const SOURCE: Record<string, string> = { invoice: "Ausgangsrechnung", payment: "
 function Journal() {
   const year = new Date().getFullYear();
   const [range, setRange] = useState({ from: `${year}-01-01`, to: todayIso() });
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchId, setBranchId] = useState("");
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [bal, setBal] = useState<Balances | null>(null);
   const [view, setView] = useState<"susa" | "journal">("susa");
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void api<{ branches?: Branch[] } | Branch[]>("GET", "/api/branches")
+      .then((r) => setBranches(Array.isArray(r) ? r : (r?.branches ?? [])))
+      .catch(() => undefined);
+  }, []);
   const load = useCallback(() => {
     setError(null);
-    const q = `?start=${range.from}&end=${range.to}`;
+    const q = `?start=${range.from}&end=${range.to}${branchId ? `&branch_id=${encodeURIComponent(branchId)}` : ""}`;
     api<{ entries: Entry[] }>("GET", `/api/accounting/journal${q}`).then((j) => setEntries(j.entries)).catch((e: unknown) => setError(e instanceof HttpError ? e.message : "Laden fehlgeschlagen"));
     void api<Balances>("GET", `/api/accounting/balances${q}`).then(setBal);
-  }, [range]);
+  }, [range, branchId]);
   useEffect(load, [load]);
   const claude = (entries ?? []).filter((e) => e.method === "claude" || e.method === "ai").length;
 
@@ -325,7 +552,15 @@ function Journal() {
               <Button key={v} variant={view === v ? "primary" : "secondary"} onClick={() => setView(v)}>{v === "susa" ? "Summen- und Saldenliste" : "Buchungsjournal"}</Button>
             ))}
           </div>
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap items-end gap-2">
+            {branches.length > 0 && (
+              <Field label="Niederlassung">
+                <Select aria-label="Niederlassung filtern" value={branchId} onChange={(e) => setBranchId(e.target.value)} className="w-44">
+                  <option value="">Alle Standorte</option>
+                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
+                </Select>
+              </Field>
+            )}
             <Field label="Von"><Input type="date" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></Field>
             <Field label="Bis"><Input type="date" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></Field>
           </div>

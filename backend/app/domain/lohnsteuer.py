@@ -95,6 +95,10 @@ def wage_tax(i: WageTaxInput) -> WageTax:
         params["SONSTB"] = _cents(i.one_time)
         annual = i.annual_regular if i.annual_regular is not None else i.monthly_wage * 12
         params["JRE4"] = _cents(annual + i.prior_one_time)
+        if i.allowance_month:
+            params["JFREIB"] = _cents(i.allowance_month * 12)
+        if i.addition_month:
+            params["JHINZU"] = _cents(i.addition_month * 12)
     r = cls(**params).calculate()
     rate = church_rate(i.state)
 

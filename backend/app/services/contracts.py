@@ -40,7 +40,7 @@ class ContractValidationError(ValueError):
 
 
 COLUMNS = (
-    "c.id, c.number, c.customer_id, c.title, c.status, c.start_date, c.min_term_months, c.notice_months, c.renewal, "
+    "c.id, c.number, c.customer_id, c.branch_id, c.title, c.status, c.start_date, c.min_term_months, c.notice_months, c.renewal, "
     "c.billing_interval, c.billing_mode, c.auto_issue, c.end_date, c.notice_received, c.notes, c.activated_at, "
     "cu.customer_type, cu.company_name, cu.first_name, cu.last_name"
 )
@@ -118,18 +118,26 @@ async def _write_lines(conn: AsyncConnection, contract_id: UUID, lines: list[dic
              "u": ln["unit_code"], "pr": ln["unit_price"], "t": ln["tax_case"]})
 
 
-FIELDS = ("customer_id", "title", "start_date", "min_term_months", "notice_months", "renewal", "billing_interval",
+FIELDS = ("customer_id", "branch_id", "title", "start_date", "min_term_months", "notice_months", "renewal", "billing_interval",
           "billing_mode", "auto_issue", "notes")
 
 
 async def save_contract(conn: AsyncConnection, tenant_id: UUID, data: dict[str, Any], actor: str,
                         contract_id: UUID | None = None) -> dict[str, Any]:
+    from app.services.masterdata import current_company_profile
+
+    profile = await current_company_profile(conn, tenant_id, inv.today_berlin())
+    if profile and profile.get("small_business"):
+        data = data | {"lines": [ln | {"tax_case": "OUT_KLEINUNTERNEHMER"} for ln in data["lines"]]}
     await _validate(conn, tenant_id, data)
+    from app.services.branches import verify_branch
+
+    await verify_branch(conn, tenant_id, data.get("branch_id"))
     params = {k: data.get(k) for k in FIELDS} | {"t": tenant_id, "actor": actor}
     if contract_id is None:
         contract_id = await conn.scalar(text(
-            "INSERT INTO contracts (tenant_id, customer_id, title, start_date, min_term_months, notice_months, renewal, "
-            "billing_interval, billing_mode, auto_issue, notes, created_by) VALUES (:t, :customer_id, :title, :start_date, "
+            "INSERT INTO contracts (tenant_id, customer_id, branch_id, title, start_date, min_term_months, notice_months, renewal, "
+            "billing_interval, billing_mode, auto_issue, notes, created_by) VALUES (:t, :customer_id, :branch_id, :title, :start_date, "
             ":min_term_months, :notice_months, :renewal, :billing_interval, :billing_mode, :auto_issue, :notes, :actor) "
             "RETURNING id"), params)
         action = "contract.created"
@@ -138,7 +146,7 @@ async def save_contract(conn: AsyncConnection, tenant_id: UUID, data: dict[str, 
         if current["status"] != "draft":
             raise ContractStateError("Nur Vertragsentwürfe sind änderbar – aktive Verträge per Nachtrag/Kündigung ändern")
         await conn.execute(text(
-            "UPDATE contracts SET customer_id = :customer_id, title = :title, start_date = :start_date, "
+            "UPDATE contracts SET customer_id = :customer_id, branch_id = :branch_id, title = :title, start_date = :start_date, "
             "min_term_months = :min_term_months, notice_months = :notice_months, renewal = :renewal, "
             "billing_interval = :billing_interval, billing_mode = :billing_mode, auto_issue = :auto_issue, notes = :notes, "
             "updated_at = now() WHERE id = :id"), params | {"id": contract_id})
@@ -216,7 +224,8 @@ async def bill_contract(conn: AsyncConnection, ledger: LedgerClient, tenant_id: 
             quantity=(Decimal(ln["quantity"]) * factor).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP),
             unit_code=ln["unit_code"], unit_price=ln["unit_price"], tax_case=ln["tax_case"],
         ) for ln in c["lines"]]
-        draft = InvoiceDraftIn(customer_id=c["customer_id"], service_date_from=period["start"], service_date_to=period["end"],
+        draft = InvoiceDraftIn(customer_id=c["customer_id"], branch_id=c.get("branch_id"), service_date_from=period["start"],
+                               service_date_to=period["end"],
                                intro_text=_intro(c, period["start"], period["end"], factor), lines=lines)
         invoice = await inv.create_draft(conn, tenant_id, draft, actor)
         await conn.execute(text(

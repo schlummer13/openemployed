@@ -168,6 +168,8 @@ async def save_template(conn: AsyncConnection, tenant_id: UUID, template_id: UUI
 
 async def start_checklist(conn: AsyncConnection, tenant_id: UUID, employee_id: UUID, kind: str, reference: dt.date, actor: str,
                           template_id: UUID | None = None) -> UUID:
+    if not await conn.scalar(text("SELECT 1 FROM employees WHERE tenant_id = :t AND id = :e"), {"t": tenant_id, "e": employee_id}):
+        raise NotFoundError("Mitarbeiter nicht gefunden")
     await ensure_templates(conn, tenant_id)
     tpl = (await conn.execute(text(
         "SELECT name, items FROM hr_checklist_templates WHERE tenant_id = :t AND kind = :k AND (CAST(:id AS uuid) IS NULL OR id = :id) "
@@ -236,6 +238,8 @@ async def toggle_item(conn: AsyncConnection, tenant_id: UUID, item_id: UUID, don
 
 
 async def add_item(conn: AsyncConnection, tenant_id: UUID, checklist_id: UUID, data: dict[str, Any]) -> None:
+    if not await conn.scalar(text("SELECT 1 FROM hr_checklists WHERE tenant_id = :t AND id = :c"), {"t": tenant_id, "c": checklist_id}):
+        raise NotFoundError("Checkliste nicht gefunden")
     pos = await conn.scalar(text("SELECT coalesce(max(position), -1) + 1 FROM hr_checklist_items "
                                  "WHERE checklist_id = :c AND tenant_id = :t"),
                             {"c": checklist_id, "t": tenant_id})
@@ -243,7 +247,8 @@ async def add_item(conn: AsyncConnection, tenant_id: UUID, checklist_id: UUID, d
                             "VALUES (:t, :c, :p, :ti, :r, :d)"),
                        {"t": tenant_id, "c": checklist_id, "p": pos, "ti": data["title"], "r": data.get("responsible"),
                         "d": data.get("due_date")})
-    await conn.execute(text("UPDATE hr_checklists SET completed_at = NULL WHERE id = :c"), {"c": checklist_id})
+    await conn.execute(text("UPDATE hr_checklists SET completed_at = NULL WHERE tenant_id = :t AND id = :c"),
+                       {"t": tenant_id, "c": checklist_id})
 
 
 async def due_items(conn: AsyncConnection, tenant_id: UUID, until: dt.date) -> list[dict[str, Any]]:
@@ -426,7 +431,11 @@ async def upload(conn: AsyncConnection, tenant_id: UUID, employee_id: UUID, meta
         raise ConflictError("Erlaubt: PDF, PNG, JPG, TXT, DOCX")
     if not content or len(content) > MAX_BYTES:
         raise ConflictError("Datei leer oder größer als 20 MB")
-    exit_ = await conn.scalar(text("SELECT exit_date FROM employees WHERE tenant_id = :t AND id = :e"), {"t": tenant_id, "e": employee_id})
+    emp_row = (await conn.execute(text("SELECT exit_date FROM employees WHERE tenant_id = :t AND id = :e"),
+                                  {"t": tenant_id, "e": employee_id})).one_or_none()
+    if emp_row is None:
+        raise NotFoundError("Mitarbeiter nicht gefunden")
+    exit_ = emp_row[0]
     delete_after = meta.get("delete_after") or (dt.date(exit_.year + 3, 12, 31) if exit_ else None)
     did: UUID = await conn.scalar(text(
         "INSERT INTO personnel_documents (tenant_id, employee_id, category, title, filename, mime_type, size, sha256, content, valid_from, "

@@ -5,9 +5,12 @@ import Link from "next/link";
 import { useFeedback } from "@/components/Feedback";
 import { PayrollExtras } from "@/components/PayrollExtras";
 import { PersonnelOverview } from "@/components/PersonnelOverview";
+import { SvParametersPanel, type InsurerRate } from "@/components/SvParametersPanel";
 import { Alert, Badge, Button, Card, CardHeader, Drawer, Empty, Field, Input, PageHeader, PageSkeleton, Select, Stat, Table, Tabs, Textarea } from "@/components/ui";
 import { formatEuro, toApiDecimal } from "@/lib/api";
+import { currentMonthBerlin, recentMonthsBerlin, todayBerlin } from "@/lib/dates";
 import { api, formatDate, HttpError } from "@/lib/http";
+import type { Branch } from "@/lib/types";
 
 type Kind = "regular" | "minijob" | "werkstudent";
 interface Employee {
@@ -21,7 +24,7 @@ interface Employee {
   work_days: number[]; vacation_carryover: string; time_account_start: string | null; overtime_rule: "account" | "payout" | "included";
   overtime_cap_hours: string | null; tax_factor: string | null; tax_allowance_month: string; tax_addition_month: string; activity_key: string | null;
   nationality: string; birth_name: string | null; birth_place: string | null; car_list_price: string | null; car_distance_km: string | null;
-  car_kind: "combustion" | "hybrid" | "electric" | null; car_copayment: string;
+  car_kind: "combustion" | "hybrid" | "electric" | null; car_copayment: string; branch_id?: string | null;
 }
 interface Slip {
   id?: string; employee_id: string | null; shareholder_id: string | null; name: string; employment_type: Kind | "shareholder"; hours: string | null;
@@ -42,9 +45,15 @@ const KIND: Record<string, [string, "slate" | "green" | "amber" | "blue"]> = {
   regular: ["Angestellt", "blue"], minijob: ["Minijob", "amber"], werkstudent: ["Werkstudent", "green"], shareholder: ["Geschäftsführung", "slate"],
 };
 const STATES = ["BW", "BY", "BE", "BB", "HB", "HH", "HE", "MV", "NI", "NW", "RP", "SL", "SN", "ST", "SH", "TH"];
-const today = () => new Date().toISOString().slice(0, 10);
-const thisMonth = () => new Date().toISOString().slice(0, 7);
-const monthLabel = (p: string) => new Date(`${p}-01T00:00:00`).toLocaleDateString("de-DE", { month: "long", year: "numeric" });
+const today = () => todayBerlin();
+const thisMonth = () => currentMonthBerlin();
+const monthLabel = (p: string) => new Date(`${p}-01T12:00:00Z`).toLocaleDateString("de-DE", { month: "long", year: "numeric", timeZone: "Europe/Berlin" });
+const nextMonthOf = (p: string) => {
+  const [y = 2026, m = 1] = p.split("-").map(Number);
+  const ny = m === 12 ? y + 1 : y;
+  const nm = m === 12 ? 1 : m + 1;
+  return `${ny}-${String(nm).padStart(2, "0")}`;
+};
 const dec = (v: string | null) => (v == null ? "" : v.replace(".", ","));
 const opt = (v: string) => (v.trim() === "" ? null : v.trim());
 
@@ -56,25 +65,31 @@ const EMPTY: Form = {
   rv_exempt: false, iban: "", account_holder: "", portal_enabled: false, notes: "", work_days: [0, 1, 2, 3, 4], vacation_carryover: "0",
   time_account_start: null, overtime_rule: "account", overtime_cap_hours: "", tax_factor: "", tax_allowance_month: "0", tax_addition_month: "0",
   activity_key: "", nationality: "DE", birth_name: "", birth_place: "", car_list_price: "", car_distance_km: "", car_kind: null, car_copayment: "0",
+  branch_id: null,
 };
 
 export default function EmployeesPage() {
-  const [tab, setTab] = useState<"team" | "lohn" | "personal">("team");
+  const [tab, setTab] = useState<"team" | "lohn" | "personal" | "sv">("team");
   const [employees, setEmployees] = useState<Employee[] | null>(null);
-  const [limits, setLimits] = useState<{ minijob: string; midijob: string; minimum_wage: string } | null>(null);
+  const [limits, setLimits] = useState<{ minijob: string; midijob: string; minimum_wage: string; year?: number; kv_additional_rate?: string } | null>(null);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [insurers, setInsurers] = useState<InsurerRate[]>([]);
   const [form, setForm] = useState<Form | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { toast, confirm } = useFeedback();
 
   const load = useCallback(() => {
-    void api<{ employees: Employee[]; limits: typeof limits }>("GET", "/api/payroll/employees").then((r) => { setEmployees(r.employees); setLimits(r.limits); });
+    void api<{ employees: Employee[]; limits: typeof limits }>("GET", "/api/payroll/employees").then((r) => { setEmployees(r.employees); setLimits(r.limits); }).catch((e) => setError(e instanceof HttpError ? e.message : "Laden fehlgeschlagen"));
+    void api<{ branches: Branch[] }>("GET", "/api/branches").then((r) => setBranches(r.branches)).catch(() => undefined);
+    void api<{ insurers: InsurerRate[] }>("GET", "/api/payroll/insurers").then((r) => setInsurers(r.insurers)).catch(() => undefined);
   }, []);
   useEffect(load, [load]);
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
     if (q.get("tab") === "lohn") setTab("lohn");
     if (q.get("tab") === "personal") setTab("personal");
+    if (q.get("tab") === "sv") setTab("sv");
     if (q.get("neu")) setForm({ ...EMPTY });
   }, []);
 
@@ -100,6 +115,7 @@ export default function EmployeesPage() {
     birth_name: opt(f.birth_name ?? ""), birth_place: opt(f.birth_place ?? ""), car_list_price: opt(toApiDecimal(f.car_list_price ?? "")),
     car_distance_km: opt(toApiDecimal(f.car_distance_km ?? "")), car_kind: f.car_list_price ? (f.car_kind ?? "combustion") : null,
     car_copayment: toApiDecimal(f.car_copayment || "0") || "0",
+    branch_id: f.branch_id || null,
   });
 
   const save = (e: FormEvent) => {
@@ -130,9 +146,9 @@ export default function EmployeesPage() {
       <div className="mb-6 grid gap-4 sm:grid-cols-3">
         <Stat label="Mitarbeiter" icon="users" tone="brand" value={String(employees.length)} hint={`${employees.filter((e) => e.employment_type === "minijob").length} Minijobs · ${employees.filter((e) => e.portal_enabled).length} mit Portal-Zugang`} />
         <Stat label="Bruttolöhne / Monat" icon="wallet" value={formatEuro(monthly)} hint="ohne Geschäftsführung, Stundenlöhne geschätzt" />
-        <Stat label="Mindestlohn 2026" icon="scale" value={`${formatEuro(limits.minimum_wage)}/Std.`} hint={`Minijob-Grenze ${formatEuro(limits.minijob)}`} />
+        <Stat label={`Mindestlohn ${limits.year ?? 2026}`} icon="scale" value={`${formatEuro(limits.minimum_wage)}/Std.`} hint={`Minijob-Grenze ${formatEuro(limits.minijob)}`} />
       </div>
-      <div className="mb-4"><Tabs value={tab} onChange={setTab} items={[{ value: "team", label: "Mitarbeiter" }, { value: "personal", label: "Personal" }, { value: "lohn", label: "Lohnabrechnung" }]} /></div>
+      <div className="mb-4"><Tabs value={tab} onChange={setTab} items={[{ value: "team", label: "Mitarbeiter" }, { value: "personal", label: "Personal" }, { value: "lohn", label: "Lohnabrechnung" }, { value: "sv", label: "SV-Werte & Kassen" }]} /></div>
 
       {tab === "team" ? (
         <Card>
@@ -156,7 +172,7 @@ export default function EmployeesPage() {
             </Table>
           )}
         </Card>
-      ) : tab === "lohn" ? <PayrollRuns employees={employees} /> : <PersonnelOverview />}
+      ) : tab === "lohn" ? <PayrollRuns employees={employees} /> : tab === "sv" ? <SvParametersPanel onUpdated={load} /> : <PersonnelOverview />}
 
       <Drawer open={!!form} onClose={() => { setForm(null); setError(null); }} size="lg"
         title={form?.id ? `${form.first_name} ${form.last_name}` : "Neuer Mitarbeiter"} subtitle="Stammdaten, Vergütung, Lohnsteuer- und SV-Merkmale"
@@ -193,6 +209,14 @@ export default function EmployeesPage() {
               <Field label="Gehälter pro Jahr" hint="13/14 mit Urlaubs-/Weihnachtsgeld"><Select value={form.salaries_per_year} onChange={(e) => set({ salaries_per_year: Number(e.target.value) })}>{[12, 13, 14].map((n) => <option key={n} value={n}>{n}</option>)}</Select></Field>
               <Field label="Eintritt"><Input type="date" required value={form.entry_date} onChange={(e) => set({ entry_date: e.target.value })} /></Field>
               <Field label="Austritt" hint="leer = unbefristet"><Input type="date" value={form.exit_date ?? ""} onChange={(e) => set({ exit_date: e.target.value || null })} /></Field>
+              {branches.length > 0 && (
+                <Field label="Niederlassung (optional)" className="sm:col-span-2" hint="für Personalkosten-Auswertung je Standort">
+                  <Select value={form.branch_id ?? ""} onChange={(e) => set({ branch_id: e.target.value || null })}>
+                    <option value="">– keine / Zentrale –</option>
+                    {branches.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
+                  </Select>
+                </Field>
+              )}
             </Section>
 
             <Section title="Arbeitstage & Urlaub">
@@ -251,9 +275,25 @@ export default function EmployeesPage() {
             <Section title="Sozialversicherung">
               <Field label="SV-Nummer" hint="z. B. 12 150385 M 123"><Input value={form.social_security_number ?? ""} onChange={(e) => set({ social_security_number: e.target.value })} /></Field>
               <Field label="Krankenversicherung"><Select value={form.health_insurance} onChange={(e) => set({ health_insurance: e.target.value as Form["health_insurance"] })}><option value="gkv">gesetzlich</option><option value="pkv">privat</option></Select></Field>
-              <Field label={form.health_insurance === "gkv" ? "Krankenkasse" : "Versicherung"}><Input placeholder={form.health_insurance === "gkv" ? "z. B. TK" : ""} value={form.health_insurer ?? ""} onChange={(e) => set({ health_insurer: e.target.value })} /></Field>
+              <Field label={form.health_insurance === "gkv" ? "Krankenkasse" : "Versicherung"}>
+                {form.health_insurance === "gkv" && insurers.length > 0 ? (
+                  <>
+                    <Input list="gkv-insurers" placeholder="z. B. Techniker Krankenkasse (TK)" value={form.health_insurer ?? ""}
+                      onChange={(e) => {
+                        const name = e.target.value;
+                        const match = insurers.find((i) => i.name.toLowerCase() === name.toLowerCase());
+                        set(match ? { health_insurer: match.name, kv_additional_rate: dec(match.kv_additional_rate) } : { health_insurer: name });
+                      }} />
+                    <datalist id="gkv-insurers">
+                      {insurers.map((i) => <option key={i.betriebsnummer} value={i.name} />)}
+                    </datalist>
+                  </>
+                ) : (
+                  <Input placeholder={form.health_insurance === "gkv" ? "z. B. TK" : ""} value={form.health_insurer ?? ""} onChange={(e) => set({ health_insurer: e.target.value })} />
+                )}
+              </Field>
               {form.health_insurance === "gkv"
-                ? <Field label="Zusatzbeitrag (%)" hint="leer = Durchschnitt 2,9 %"><Input inputMode="decimal" value={form.kv_additional_rate ?? ""} onChange={(e) => set({ kv_additional_rate: e.target.value })} /></Field>
+                ? <Field label="Zusatzbeitrag (%)" hint={`leer = Durchschnitt ${dec(limits.kv_additional_rate ?? "2.9")} %`}><Input inputMode="decimal" value={form.kv_additional_rate ?? ""} onChange={(e) => set({ kv_additional_rate: e.target.value })} /></Field>
                 : <Field label="PKV/PPV-Beitrag / Monat (€)" hint="Basis für den AG-Zuschuss"><Input inputMode="decimal" value={form.pkv_premium} onChange={(e) => set({ pkv_premium: e.target.value })} /></Field>}
               <Field label="Kinder unter 25" hint="Pflegeversicherung"><Input type="number" min={0} max={20} value={form.children_under_25} onChange={(e) => set({ children_under_25: Number(e.target.value) })} /></Field>
               {form.employment_type === "minijob" && (
@@ -359,7 +399,7 @@ function PayrollRuns({ employees }: { employees: Employee[] }) {
   if (!run) return <PageSkeleton stats={4} rows={4} />;
   const t = run.totals;
   const locked = run.status === "approved";
-  const months = Array.from({ length: 14 }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + 1 - i); return d.toISOString().slice(0, 7); });
+  const months = recentMonthsBerlin(14, { offset: 1 });
   const STATUS = { none: ["Vorschau – noch nicht angelegt", "slate"], draft: ["Entwurf", "amber"], approved: ["freigegeben & gebucht", "green"] } as const;
 
   return (
@@ -427,7 +467,7 @@ function PayrollRuns({ employees }: { employees: Employee[] }) {
             </ul>
           </Card>
           <Card>
-            <CardHeader title="Lohnsteuer-Anmeldung" description={`Monatlich bis zum 10. ${monthLabel(new Date(new Date(`${period}-01`).setMonth(new Date(`${period}-01`).getMonth() + 1)).toISOString().slice(0, 7))}`} />
+            <CardHeader title="Lohnsteuer-Anmeldung" description={`Monatlich bis zum 10. ${monthLabel(nextMonthOf(period))}`} />
             {lsta?.values ? (
               <>
                 <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm">

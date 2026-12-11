@@ -86,6 +86,8 @@ ALLOWED_ATTACHMENTS = {"application/pdf", "image/png", "image/jpeg", "applicatio
 
 async def _receipt_inbox(ctx: Context, today: dt.date) -> tuple[str, str, dict[str, Any]]:
     """Belegpostfach: Anhänge abholen → Datei speichern → erkennen → Belegentwurf (nie buchen)."""
+    if ctx.tenant_id != get_settings().tenant_id:
+        return "skipped", "Geteiltes Belegpostfach wird nur für die Stammfirma abgerufen", {}
     from app.services import receipts as rc
     from app.services.masterdata import current_company_profile
 
@@ -222,6 +224,8 @@ async def _documenso_sync(ctx: Context, today: dt.date) -> tuple[str, str, dict[
 
     async with ctx.engine.begin() as conn:
         qes_counts = await sign_channels.sync_qes(conn, ctx.tenant_id)
+    if ctx.tenant_id != get_settings().tenant_id:
+        return "ok", f"QES: {qes_counts['signed']} unterschrieben (Documenso-Team nur Stammfirma)", qes_counts
     client = getattr(app.state, "documenso", None)
     if client is None or not hasattr(client, "list_documents"):
         return "skipped", f"Documenso nicht verbunden; QES: {qes_counts['signed']} unterschrieben", qes_counts
@@ -398,6 +402,35 @@ async def _offer_reminder(ctx: Context, today: dt.date) -> tuple[str, str, dict[
     return "ok", f"{sent} Erinnerung(en) versendet", {"sent": sent}
 
 
+async def _open_banking_sync(ctx: Context, today: dt.date) -> tuple[str, str, dict[str, Any]]:
+    """Ruft Umsätze und Salden aller angebundenen Open-Banking-Konten (Enable Banking, GoCardless, Wise) ab."""
+    from app.services import open_banking as ob
+
+    stats = await ob.sync_all_detached(ctx.engine, ctx.ledger, ctx.tenant_id, ctx.actor, days=30)
+    if stats["connections"] == 0:
+        return "ok", "keine Open-Banking-Verbindungen eingerichtet", stats
+    summary = f"{stats['synced']}/{stats['connections']} Konten, {stats['new']} neue Umsätze, {stats['auto_matched']} zugeordnet"
+    return ("error" if stats["errors"] else "ok"), summary, stats
+
+
+async def _sv_values(ctx: Context, today: dt.date) -> tuple[str, str, dict[str, Any]]:
+    """Synchronisiert aktuelle Sozialversicherungswerte & Krankenkassen-Zusatzbeiträge und prüft auf neue BMF-PAP-Jahre."""
+    if ctx.tenant_id != get_settings().tenant_id:
+        return "skipped", "SV-Werte gelten installationsweit und werden über die Stammfirma aktualisiert", {}
+    from app.services import sv_parameters as svp
+
+    res = await svp.sync_from_sources_detached(ctx.engine, actor=ctx.actor, tenant_id=ctx.tenant_id)
+    parts: list[str] = []
+    if res.get("years_updated"):
+        parts.append(f"Jahre {', '.join(str(y) for y in res['years_updated'])} aktualisiert")
+    if res.get("insurers_updated"):
+        parts.append(f"{res['insurers_updated']} Krankenkassen aktualisiert")
+    newer_pap = (res.get("pap") or {}).get("newer_available") or []
+    if newer_pap:
+        parts.append(f"neuer BMF-PAP verfügbar: {', '.join(str(y) for y in newer_pap)}")
+    return "ok", ("; ".join(parts) or "SV-Werte aktuell"), res
+
+
 def _need_mail(ctx: Context) -> str | None:
     return None if ctx.mailer is not None else "E-Mail (Google Workspace) nicht eingerichtet"
 
@@ -444,6 +477,12 @@ JOBS: tuple[Job, ...] = (
         "every@1", "jede Minute", _workflows),
     Job("exchange_rates", "EZB-Wechselkurse", "Holt werktags die Referenzkurse der Europäischen Zentralbank für Rechnungen in "
         "Fremdwährung (nur wenn Kunden in Fremdwährung abgerechnet werden).", "daily@17", "täglich 17:00", _exchange_rates),
+    Job("open_banking_sync", "Open-Banking-Abruf (PSD2 / Wise)", "Ruft alle 6 Stunden neue Bankumsätze und Kontostände von "
+        "angebundenen Open-Banking-Konten (z. B. N26, Revolut, Wise, Qonto) ab und ordnet eindeutige Zahlungen zu.",
+        "every@360", "alle 6 Stunden", _open_banking_sync),
+    Job("sv_values", "Sozialversicherungswerte aktualisieren", "Bezieht automatisch aktuelle SV-Rechengrößen, Mindestlohn, "
+        "Minijob-Grenze und Krankenkassen-Zusatzbeiträge (JSON-Feed oder ITSG-XML) und prüft auf neue BMF-Lohnsteuer-PAPs.",
+        "weekly@0@6", "montags 06:00", _sv_values),
     Job("cleanup", "Datenbereinigung", "Löscht abgelaufene Portal-Anmeldecodes, -sitzungen und alte Protokolle (Datensparsamkeit).",
         "daily@3", "täglich 03:00", _cleanup),
 )
@@ -643,10 +682,67 @@ async def _business_tasks(conn: AsyncConnection, tenant_id: UUID, today: dt.date
                     f"{eur(area['month_spent'])} von {eur(Decimal(area['monthly_budget']))} im {today:%m/%Y}")
     except Exception:
         log.warning("Budgets für Aufgaben nicht verfügbar", exc_info=True)
-    # Jahresabschluss: Januar bis Mai Hinweis für das Vorjahr
-    if today.month <= 5:
-        add("blue", f"Jahresabschluss {today.year - 1} mit dem Steuerberater vorbereiten", "/buchhaltung",
-            "UG-Rücklage 25 % (§ 5a Abs. 3 GmbHG), Feststellung durch Gesellschafterbeschluss, Offenlegung bis 31.12.")
+    # Open-Banking-Consent-Ablauf (PSD2 90-Tage-Freigabe)
+    try:
+        from app.services import open_banking as ob
+
+        for c in await ob.expiring_consents(conn, tenant_id, within_days=14):
+            if c["expired"]:
+                add("red", f"Bank-Freigabe für „{c['label']}“ abgelaufen", "/buchhaltung?tab=bank",
+                    "PSD2-Zustimmung erneuern, damit Umsätze weiter abgerufen werden")
+            else:
+                add("amber", f"Bank-Freigabe für „{c['label']}“ läuft in {c['days_left']} Tagen ab", "/buchhaltung?tab=bank",
+                    "90-Tage-PSD2-Freigabe rechtzeitig erneuern")
+    except Exception:
+        log.debug("Open-Banking-Consent-Prüfung übersprungen", exc_info=True)
+    # Sozialversicherungswerte für das laufende / kommende Jahr prüfen
+    try:
+        from app.services import sv_parameters as svp
+
+        sv_state = await svp.upcoming_year_status(conn, today)
+        if not sv_state["present"]:
+            add("amber", f"Sozialversicherungswerte für {sv_state['target_year']} noch nicht hinterlegt", "/mitarbeiter?tab=sv",
+                "Unter Mitarbeiter → SV-Werte abrufen oder ITSG-Datei einspielen")
+    except Exception:
+        log.debug("SV-Werte-Prüfung übersprungen", exc_info=True)
+    # Kleinunternehmergrenzen (§ 19 UStG: 25.000 € Vorjahr / 100.000 € laufendes Jahr) & Rechtsform-Jahresabschluss
+    tax_cfg = {"legal_form": "UG (haftungsbeschränkt)", "small_business": False, "accounting_method": "bilanz"}
+    try:
+        from app.domain.legal_forms import is_corporation, kleinunternehmer_threshold_status
+        from app.domain.legal_forms import is_ug as _is_ug_form
+        from app.services import tax_report
+
+        tax_cfg = await tax_report.company_tax_settings(conn, tenant_id)
+        if tax_cfg["small_business"]:
+            prev_rev = Decimal(await conn.scalar(text(
+                "SELECT COALESCE(SUM(total_net), 0) FROM invoices WHERE tenant_id = :t AND status = 'issued' "
+                "AND EXTRACT(YEAR FROM issue_date) = :y"), {"t": tenant_id, "y": today.year - 1}))
+            curr_rev = Decimal(await conn.scalar(text(
+                "SELECT COALESCE(SUM(total_net), 0) FROM invoices WHERE tenant_id = :t AND status = 'issued' "
+                "AND EXTRACT(YEAR FROM issue_date) = :y"), {"t": tenant_id, "y": today.year}))
+            ku = kleinunternehmer_threshold_status(prev_rev, curr_rev)
+            if ku["exceeded"]:
+                add("red", "Kleinunternehmer-Umsatzgrenze (§ 19 UStG) überschritten", "/steuern", str(ku["message"] or ""))
+            elif ku["warning"]:
+                add("amber", "Kleinunternehmer-Umsatzgrenze (§ 19 UStG) bald erreicht", "/steuern", str(ku["message"] or ""))
+        # Jahresabschluss / EÜR: Januar bis Mai Hinweis für das Vorjahr
+        if today.month <= 5:
+            form = str(tax_cfg["legal_form"])
+            if _is_ug_form(form):
+                hint = "UG-Rücklage 25 % (§ 5a Abs. 3 GmbHG), Feststellung durch Gesellschafterbeschluss, Offenlegung bis 31.12."
+                title = f"Jahresabschluss {today.year - 1} mit dem Steuerberater vorbereiten"
+            elif is_corporation(form):
+                hint = "Jahresabschluss, Feststellung durch Gesellschafterbeschluss, Offenlegung bis 31.12."
+                title = f"Jahresabschluss {today.year - 1} mit dem Steuerberater vorbereiten"
+            elif tax_cfg["accounting_method"] == "euer":
+                hint = f"EÜR (§ 4 Abs. 3 EStG) und Steuererklärung für {form} vorbereiten (Abgabefrist 31.07. bzw. mit StB)."
+                title = f"EÜR & Steuererklärung {today.year - 1} vorbereiten"
+            else:
+                hint = f"Jahresabschluss und Steuererklärung für {form} vorbereiten."
+                title = f"Jahresabschluss {today.year - 1} vorbereiten"
+            add("blue", title, "/steuern" if tax_cfg["accounting_method"] == "euer" else "/buchhaltung", hint)
+    except Exception:
+        log.debug("Kleinunternehmer-/Jahresabschluss-Prüfung übersprungen", exc_info=True)
 
 
 async def kpis(conn: AsyncConnection, tenant_id: UUID, today: dt.date) -> dict[str, Any]:

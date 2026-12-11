@@ -19,7 +19,8 @@ interface ContractTemplate { id: string; name: string; category: string; body: s
 
 const dl = (iso: string | null) => (iso ? new Date(iso.slice(0, 10) + "T12:00:00").toLocaleDateString("de-DE") : "–");
 const KIND = { onboarding: "Onboarding", offboarding: "Offboarding" } as const;
-const today = () => new Date().toISOString().slice(0, 10);
+import { todayBerlin } from "@/lib/dates";
+const today = () => todayBerlin();
 
 /** Checklisten-Karte: Fortschritt, Punkte mit Frist, Verantwortlichen und Rechtsgrundlage zum Abhaken. */
 export function ChecklistCard({ c, onChange, showEmployee = false }: { c: Checklist; onChange: () => void; showEmployee?: boolean }) {

@@ -33,6 +33,7 @@ class ContractIn(BaseModel):
     billing_mode: Literal["advance", "arrears"] = "advance"
     auto_issue: bool = True
     notes: str | None = Field(default=None, max_length=5000)
+    branch_id: UUID | None = None
     lines: list[InvoiceLineIn] = Field(min_length=1, max_length=100)
 
     @field_validator("notes", mode="before")

@@ -15,6 +15,7 @@ export const NAV_GROUPS: { title: string | null; items: NavItem[] }[] = [
     { label: "Stempeluhr", href: "/stempeluhr", icon: "clock" }, { label: "Abwesenheiten", href: "/abwesenheit", icon: "plane" },
   ] },
   { title: "Vertrieb", items: [
+    { label: "Terminkalender", href: "/kalender", icon: "calendar", area: "sales" },
     { label: "Pipeline", href: "/vertrieb", icon: "kanban", area: "sales" },
     { label: "Kunden", href: "/kunden", icon: "users", area: "sales" },
     { label: "Produkte", href: "/produkte", icon: "box", area: "sales" },
@@ -30,6 +31,7 @@ export const NAV_GROUPS: { title: string | null; items: NavItem[] }[] = [
     { label: "Zahlungsverkehr", href: "/zahlungsverkehr", icon: "wallet", area: "payments" },
     { label: "Buchhaltung", href: "/buchhaltung", icon: "bank", area: "accounting" },
     { label: "Auswertungen", href: "/auswertungen", icon: "trend", area: "reports" },
+    { label: "Niederlassungen", href: "/niederlassungen", icon: "building", area: "reports" },
     { label: "Monatsabschluss", href: "/monatsabschluss", icon: "check", area: "reports" },
     { label: "Steuern", href: "/steuern", icon: "percent", area: "taxes" },
     { label: "Jahresabschluss", href: "/abschluss", icon: "scale", area: "reports" },
@@ -59,14 +61,30 @@ export const NAV_GROUPS: { title: string | null; items: NavItem[] }[] = [
 
 export const NAV: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
+export function canSeeNav(item: { area?: string; write?: boolean }, perms: Record<string, string>): boolean {
+  if (!item.area) return true;
+  return item.write ? perms[item.area] === "write" : (perms[item.area] ?? "none") !== "none";
+}
+
+/** Eindeutig bester Navigations-Treffer per längstem Segment-Präfix (z. B. /abwesenheit/team statt /abwesenheit). */
+export function matchNavHref(pathname: string, items: NavItem[] = NAV): string | null {
+  let best: string | null = null;
+  for (const item of items) {
+    const matches =
+      item.href === "/" ? pathname === "/" : pathname === item.href || pathname.startsWith(`${item.href}/`);
+    if (matches && (!best || item.href.length > best.length)) best = item.href;
+  }
+  return best;
+}
+
 export function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const me = useUser();
   const perms = me?.permissions ?? {};
   const role = me?.role ?? "admin";
-  const visible = (item: NavItem) => !item.area || (item.write ? perms[item.area] === "write" : (perms[item.area] ?? "none") !== "none");
-  const groups = NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter(visible) })).filter((g) => g.items.length);
-  const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
+  const groups = NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => canSeeNav(i, perms)) })).filter((g) => g.items.length);
+  const activeHref = matchNavHref(pathname, groups.flatMap((g) => g.items));
+  const isActive = (href: string) => href === activeHref;
   // Zähler für „Zu erledigen“ (dringende Punkte), bei jedem Seitenwechsel aktualisiert
   const [urgent, setUrgent] = useState<{ red: number; all: number } | null>(null);
   useEffect(() => {

@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
@@ -96,12 +96,16 @@ async def delete_time(request: Request, entry_id: UUID, user: CurrentUser) -> Re
 @router.post("/projects/{project_id}/bill", status_code=201)
 async def bill_project(request: Request, project_id: UUID, data: BillIn, user: CurrentUser) -> Any:
     """Offene Stunden als Rechnungsentwurf an den Projektkunden (Freigabe wie jede Rechnung per Klick)."""
+    if not user.can("invoices", "write"):
+        raise HTTPException(status_code=403, detail="Abrechnung erfordert Schreibrechte im Bereich Rechnungen")
     result = await run(request, lambda conn: tt.bill(conn, tenant(), project_id, data.entry_ids, user.email, data.hourly_rate))
     return money_json(result)
 
 
 @router.put("/projects/{project_id}/billing", status_code=204)
-async def project_billing(request: Request, project_id: UUID, data: RateIn, _u: CurrentUser) -> None:
+async def project_billing(request: Request, project_id: UUID, data: RateIn, user: CurrentUser) -> None:
+    if not (user.can("sales", "write") or user.can("invoices", "write")):
+        raise HTTPException(status_code=403, detail="Abrechnungseinstellungen erfordern Vertriebs- oder Rechnungsrechte")
     async def fn(conn: Any) -> None:
         res = await conn.execute(text("UPDATE projects SET hourly_rate = :r, customer_id = :c WHERE tenant_id = :t AND id = :id"),
                                  {"r": data.hourly_rate, "c": data.customer_id, "t": tenant(), "id": project_id})
@@ -141,11 +145,15 @@ async def delete_travel(request: Request, trip_id: UUID, user: CurrentUser) -> R
 
 @router.post("/travel/{trip_id}/book", status_code=204)
 async def book_travel(request: Request, trip_id: UUID, user: CurrentUser) -> None:
+    if not (user.can("accounting", "write") or user.can("payroll", "write")):
+        raise HTTPException(status_code=403, detail="Buchen von Reisekosten erfordert Buchhaltungs- oder Lohnrechte")
     ledger = request.app.state.ledger
     await run(request, lambda conn: tr.book(conn, ledger, tenant(), trip_id, user.email))
 
 
 @router.post("/travel/{trip_id}/paid", status_code=204)
 async def paid_travel(request: Request, trip_id: UUID, data: PaidIn, user: CurrentUser) -> None:
+    if not (user.can("accounting", "write") or user.can("payroll", "write")):
+        raise HTTPException(status_code=403, detail="Auszahlung markieren erfordert Buchhaltungs- oder Lohnrechte")
     ledger = request.app.state.ledger
     await run(request, lambda conn: tr.mark_paid(conn, ledger, tenant(), trip_id, data.paid_on, user.email))

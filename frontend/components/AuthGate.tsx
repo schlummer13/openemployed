@@ -20,8 +20,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
       .then((me) => {
         if (!active) return;
         if (me) {
-          // Mitarbeiter sehen keine Finanzübersicht – Start in den Projekten
-          if ((me.permissions?.dashboard ?? "write") === "none" && window.location.pathname === "/") window.location.replace("/stempeluhr");
+          // Mitarbeiter sehen keine Finanzübersicht – Start in der Stempeluhr
+          if ((me.permissions?.dashboard ?? "write") === "none" && window.location.pathname === "/") {
+            window.location.replace("/stempeluhr");
+            return;
+          }
           setUser(me);
         }
         else {

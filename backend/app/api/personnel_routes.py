@@ -11,7 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.core_routes import run, tenant
-from app.api.encoding import money_json
+from app.api.encoding import money_json, safe_filename
 from app.api.portal_routes import PortalSession
 from app.auth.deps import CurrentUser
 from app.services import audit, hr
@@ -25,7 +25,8 @@ P = "/api/personnel"
 def _file_response(name: str, mime: str, content: bytes, inline: bool = True) -> Response:
     disp = "inline" if inline and mime in ("application/pdf", "image/png", "image/jpeg") else "attachment"
     return Response(content, media_type=mime, headers={
-        "Content-Disposition": f'{disp}; filename="{name}"', "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": f'{disp}; filename="{safe_filename(name)}"', "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"})
 
 

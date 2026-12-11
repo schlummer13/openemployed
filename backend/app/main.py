@@ -4,18 +4,20 @@ import asyncio
 import datetime as dt
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
 from app.api.accounting_routes import router as accounting_router
 from app.api.admin_routes import router as admin_router
+from app.api.appointment_routes import router as appointment_router
 from app.api.archive_routes import router as archive_router
 from app.api.asset_routes import router as asset_router
 from app.api.attendance_routes import router as attendance_router
 from app.api.auth_routes import router as auth_router
 from app.api.automation_routes import router as automation_router
 from app.api.bank_routes import router as bank_router
+from app.api.branch_routes import router as branch_router
 from app.api.budget_routes import router as budget_router
 from app.api.company_routes import router as company_router
 from app.api.contract_routes import router as contract_router
@@ -104,7 +106,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.engine = get_engine()
     if not hasattr(app.state, "auth_store"):
         app.state.auth_store = PostgresAuthStore(
-            get_engine(),
+            app.state.engine,
             tenant_id=settings.tenant_id,
             max_age=dt.timedelta(hours=settings.session_max_age_hours),
             idle=dt.timedelta(hours=settings.session_idle_hours),
@@ -152,16 +154,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        if billing_task is not None:
-            billing_task.cancel()
-        if documenso_task is not None:
-            documenso_task.cancel()
+        for task in (billing_task, documenso_task):
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
         if isinstance(app.state.ledger, LedgerClient):
             await app.state.ledger.aclose()
         for holder in ("documenso", "ai"):
             closer = getattr(getattr(app.state, holder, None), "aclose", None)
             if closer is not None:
                 await closer()
+        if settings.app_env != "test" and hasattr(app.state, "engine"):
+            await app.state.engine.dispose()
 
 
 async def _scheduler(app: FastAPI) -> None:
@@ -222,6 +227,8 @@ def create_app() -> FastAPI:
     app.include_router(currency_router)
     app.include_router(crm_router)
     app.include_router(company_router)
+    app.include_router(branch_router)
+    app.include_router(appointment_router)
     app.include_router(help_router)
     app.include_router(attendance_router)
     app.include_router(holiday_router)

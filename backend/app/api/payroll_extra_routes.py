@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from app.api.core_routes import run, tenant
-from app.api.encoding import money_json
+from app.api.encoding import money_json, safe_filename
 from app.auth.deps import CurrentUser
 from app.services import audit
 from app.services import payroll_reports as rep
@@ -67,6 +67,8 @@ async def add_item(request: Request, data: ItemIn, user: CurrentUser) -> Any:
         kind, label = "tax_free", f"{label} (Sachbezug bis 50 €, steuerfrei)"
 
     async def fn(conn: Any) -> Any:
+        if not await conn.scalar(text("SELECT 1 FROM employees WHERE tenant_id = :t AND id = :e"), {"t": tenant(), "e": data.employee_id}):
+            raise NotFoundError("Mitarbeiter nicht gefunden")
         if await _approved(conn, data.period):
             raise ConflictError("Der Lohnlauf dieses Monats ist bereits freigegeben")
         if data.kind == "benefit" and data.voucher:
@@ -142,6 +144,8 @@ async def add_garnishment(request: Request, data: GarnishmentIn, user: CurrentUs
         raise HTTPException(status_code=422, detail="Fester Monatsbetrag fehlt (z. B. Unterhaltspfändung nach § 850d ZPO)")
 
     async def fn(conn: Any) -> Any:
+        if not await conn.scalar(text("SELECT 1 FROM employees WHERE tenant_id = :t AND id = :e"), {"t": tenant(), "e": data.employee_id}):
+            raise NotFoundError("Mitarbeiter nicht gefunden")
         gid = await conn.scalar(text(
             "INSERT INTO garnishments (tenant_id, employee_id, creditor, reference, creditor_iban, kind, fixed_amount, dependents, claim_total, "
             "served_on, active, notes, created_by) VALUES (:t, :e, :c, :r, :i, :k, :f, :d, :ct, :s, :a, :n, :u) RETURNING id"),
@@ -247,5 +251,5 @@ async def certificates(request: Request, _u: CurrentUser, year: int) -> Any:
 @router.get("/certificates/{cert_id}/pdf")
 async def certificate_pdf(request: Request, cert_id: UUID, _u: CurrentUser) -> Response:
     name, pdf = await run(request, lambda conn: rep.certificate_pdf(conn, tenant(), cert_id))
-    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"',
+    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{safe_filename(name)}"',
                                                                  "Cache-Control": "private, no-store"})

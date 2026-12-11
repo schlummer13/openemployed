@@ -43,23 +43,31 @@ def sign(secret: str, body: bytes, ts: int) -> str:
     return f"t={ts},v1={mac}"
 
 
-async def check_target(url: str) -> None:
+def _is_non_global(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not ip.is_global
+
+
+async def check_target(url: str, *, require_https_always: bool = False) -> None:
     parts = urlsplit(url)
     prod = get_settings().is_production
-    if parts.scheme != "https" and (prod or parts.scheme != "http"):
-        raise ConflictError("Webhook-Ziel muss mit https:// beginnen")
+    if parts.scheme != "https" and (prod or require_https_always or parts.scheme != "http"):
+        raise ConflictError("Zieladresse muss mit https:// beginnen")
     if not parts.hostname or parts.username or parts.password:
-        raise ConflictError("Webhook-URL ungültig")
+        raise ConflictError("Ziel-URL ungültig")
     if not prod:
         return
     try:
         infos = await asyncio.to_thread(socket.getaddrinfo, parts.hostname, parts.port or 443, proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
         raise ConflictError(f"Host {parts.hostname} nicht auflösbar") from exc
+    if not infos:
+        raise ConflictError(f"Host {parts.hostname} nicht auflösbar")
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
-            raise ConflictError("Interne Netzadressen sind als Webhook-Ziel nicht erlaubt")
+        if _is_non_global(ip):
+            raise ConflictError("Interne oder nicht-öffentliche Netzadressen sind als Ziel nicht erlaubt")
 
 
 @events.listen
@@ -129,7 +137,7 @@ async def send_test(conn: AsyncConnection, tenant_id: UUID, wid: UUID) -> None:
 
 
 async def deliver_due(engine: AsyncEngine, client: httpx.AsyncClient | None = None, limit: int = 50) -> dict[str, int]:
-    """Stellt fällige Ereignisse zu (vom Automatisierungs-Takt jede Minute aufgerufen)."""
+    """Stellt fällige Ereignisse zu (HTTP-Aufrufe laufen außerhalb der Datenbanktransaktion)."""
     async with engine.begin() as conn:
         rows = (await conn.execute(text(
             "SELECT d.id, d.event, d.payload, d.attempts, e.url, e.secret FROM webhook_deliveries d JOIN webhook_endpoints e "
@@ -137,39 +145,48 @@ async def deliver_due(engine: AsyncEngine, client: httpx.AsyncClient | None = No
             "ORDER BY d.next_attempt LIMIT :l FOR UPDATE OF d SKIP LOCKED"), {"l": limit})).mappings().all()
         if not rows:
             return {"delivered": 0, "failed": 0}
-        f = _fernet()
-        stats = {"delivered": 0, "failed": 0}
-        own = client is None
-        http = client or httpx.AsyncClient(timeout=10.0, follow_redirects=False)
-        try:
-            for r in rows:
-                body = json.dumps({**r["payload"], "delivery_id": str(r["id"])}, separators=(",", ":")).encode()
-                code, error = None, None
-                try:
-                    await check_target(r["url"])
-                    secret = f.decrypt(r["secret"].encode()).decode()
-                    resp = await http.post(r["url"], content=body, headers={
-                        "Content-Type": "application/json", "User-Agent": "openemployed-webhooks/1.0", "X-OpenEmployed-Event": r["event"],
-                        "X-OpenEmployed-Delivery": str(r["id"]), "X-OpenEmployed-Signature": sign(secret, body, int(time.time()))})
-                    code = resp.status_code
-                    if 200 <= code < 300:
-                        await conn.execute(text("UPDATE webhook_deliveries SET status = 'delivered', attempts = attempts + 1, "
-                                                "response_code = :c, delivered_at = now(), last_error = NULL WHERE id = :id"),
-                                           {"c": code, "id": r["id"]})
-                        stats["delivered"] += 1
-                        continue
+        batch = [dict(r) for r in rows]
+        # Kurzfristig sperren, damit andere Worker denselben Batch nicht parallel zustellen
+        await conn.execute(text(
+            "UPDATE webhook_deliveries SET next_attempt = now() + interval '5 minutes' WHERE id = ANY(:ids)"),
+            {"ids": [r["id"] for r in batch]})
+    f = _fernet()
+    stats = {"delivered": 0, "failed": 0}
+    own = client is None
+    http = client or httpx.AsyncClient(timeout=10.0, follow_redirects=False)
+    try:
+        for r in batch:
+            body = json.dumps({**r["payload"], "delivery_id": str(r["id"])}, separators=(",", ":")).encode()
+            code, error, delivered = None, None, False
+            try:
+                await check_target(r["url"])
+                secret = f.decrypt(r["secret"].encode()).decode()
+                resp = await http.post(r["url"], content=body, headers={
+                    "Content-Type": "application/json", "User-Agent": "openemployed-webhooks/1.0", "X-OpenEmployed-Event": r["event"],
+                    "X-OpenEmployed-Delivery": str(r["id"]), "X-OpenEmployed-Signature": sign(secret, body, int(time.time()))})
+                code = resp.status_code
+                if 200 <= code < 300:
+                    delivered = True
+                else:
                     error = f"HTTP {code}"
-                except (httpx.HTTPError, ConflictError) as exc:
-                    error = f"{type(exc).__name__}: {exc}"[:500]
-                attempts = r["attempts"] + 1
-                failed = attempts >= MAX_ATTEMPTS
-                await conn.execute(text(
-                    "UPDATE webhook_deliveries SET attempts = :n, response_code = :c, last_error = :e, status = :s, "
-                    "next_attempt = now() + make_interval(mins => :m) WHERE id = :id"),
-                    {"n": attempts, "c": code, "e": error, "s": "failed" if failed else "pending", "m": 2 ** attempts, "id": r["id"]})
-                if failed:
-                    stats["failed"] += 1
-        finally:
-            if own:
-                await http.aclose()
+            except (httpx.HTTPError, ConflictError) as exc:
+                error = f"{type(exc).__name__}: {exc}"[:500]
+            async with engine.begin() as conn:
+                if delivered:
+                    await conn.execute(text("UPDATE webhook_deliveries SET status = 'delivered', attempts = attempts + 1, "
+                                            "response_code = :c, delivered_at = now(), last_error = NULL WHERE id = :id"),
+                                       {"c": code, "id": r["id"]})
+                    stats["delivered"] += 1
+                else:
+                    attempts = r["attempts"] + 1
+                    failed = attempts >= MAX_ATTEMPTS
+                    await conn.execute(text(
+                        "UPDATE webhook_deliveries SET attempts = :n, response_code = :c, last_error = :e, status = :s, "
+                        "next_attempt = now() + make_interval(mins => :m) WHERE id = :id"),
+                        {"n": attempts, "c": code, "e": error, "s": "failed" if failed else "pending", "m": 2 ** attempts, "id": r["id"]})
+                    if failed:
+                        stats["failed"] += 1
+    finally:
+        if own:
+            await http.aclose()
     return stats

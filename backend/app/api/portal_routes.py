@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.core_routes import run, tenant
+from app.api.encoding import safe_filename
 from app.auth.deps import CurrentUser
 from app.core.config import get_settings
 from app.services import documents as docs
@@ -29,10 +30,7 @@ def _out(data: Any) -> Any:
 
 
 def client_ip(request: Request) -> str | None:
-    # nginx überschreibt X-Forwarded-For mit $remote_addr (eingehende Werte werden nicht vertraut)
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()[:64]
+    # uvicorn läuft mit --proxy-headers (nginx überschreibt X-Forwarded-For) → request.client.host ist bereits die Client-IP
     return request.client.host if request.client else None
 
 
@@ -158,7 +156,8 @@ async def overview(request: Request, session: PortalSession) -> Any:
 
 def _pdf(content: bytes, filename: str, media: str = "application/pdf", inline: bool = True) -> Response:
     return Response(content, media_type=media, headers={
-        "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{filename}"', "Cache-Control": "no-store"})
+        "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{safe_filename(filename)}"',
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/api/portal/invoices/{invoice_id}/document/{fmt}")
@@ -191,9 +190,10 @@ async def payment_info(request: Request, invoice_id: UUID, session: PortalSessio
         profile = await current_company_profile(conn, tenant(), today_berlin())
         company = {"name": profile["legal_name"], "iban": profile["iban"], "bic": profile["bic"]} if profile else {}
         amount = r["total_open"]
-        return {"number": invoice["number"], "amount": amount, "recipient": company.get("name"), "iban": company.get("iban"),
-                "bic": company.get("bic"), "reference": invoice["number"], "status": r["status"],
-                "girocode": pt.girocode(company, amount, invoice["number"]) if amount > 0 else None}
+        currency = str((invoice.get("snapshot") or {}).get("currency") or "EUR")
+        return {"number": invoice["number"], "amount": amount, "currency": currency, "recipient": company.get("name"),
+                "iban": company.get("iban"), "bic": company.get("bic"), "reference": invoice["number"], "status": r["status"],
+                "girocode": pt.girocode(company, amount, invoice["number"]) if amount > 0 and currency == "EUR" else None}
     return _out(await run(request, _guard(fn)))
 
 

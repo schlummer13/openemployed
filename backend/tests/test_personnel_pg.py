@@ -18,7 +18,7 @@ D = Decimal
 async def test_time_account_checklists_personnel_file(env: Env) -> None:  # noqa: F811
     api = env.api
     await setup_basics(env)
-    today = dt.date.today()
+    today = dt.datetime.now(dt.UTC).date()
     start = today - dt.timedelta(days=today.weekday() + 7)  # Montag der Vorwoche
     emp = (await api.post("/api/payroll/employees", json={
         "first_name": "Jonas", "last_name": "Konto", "email": "jonas@firma.de", "entry_date": (start - dt.timedelta(days=60)).isoformat(),

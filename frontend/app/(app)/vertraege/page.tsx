@@ -10,11 +10,11 @@ import { Alert, Badge, Button, Card, Empty, Field, Input, PageHeader, Select, Ta
 import { formatEuro, toApiDecimal } from "@/lib/api";
 import { convertPrice, rateOf } from "@/lib/decimal";
 import { api, formatDate, HttpError, todayIso } from "@/lib/http";
-import { TAX_CASES, UNITS, type Customer, type Product } from "@/lib/types";
+import { TAX_CASES, UNITS, type Branch, type CompanyProfile, type Customer, type Product } from "@/lib/types";
 
 interface Line { product_id: string | null; description: string; quantity: string; unit_code: string; unit_price: string; tax_case: string }
 interface Contract {
-  id: string; number: string; customer_id: string; customer_name: string; customer_type: "b2b" | "b2c"; title: string;
+  id: string; number: string; customer_id: string; branch_id?: string | null; customer_name: string; customer_type: "b2b" | "b2c"; title: string;
   status: "draft" | "active" | "ended"; start_date: string; min_term_months: number; notice_months: number;
   renewal: "none" | "monthly" | "term"; billing_interval: "monthly" | "quarterly" | "yearly"; billing_mode: "advance" | "arrears";
   auto_issue: boolean; end_date: string | null; notice_received: string | null; notes: string | null; term_end: string | null;
@@ -29,7 +29,7 @@ const RENEWAL = { none: "endet nach Mindestlaufzeit", monthly: "danach monatlich
 type Form = Omit<Contract, "id" | "number" | "customer_name" | "customer_type" | "status" | "end_date" | "notice_received" | "term_end" | "amount_net" | "mrr" | "billings" | "schedule"> & { id: string | null };
 
 const emptyForm = (): Form => ({
-  id: null, customer_id: "", title: "", start_date: todayIso(), min_term_months: 12, notice_months: 1, renewal: "monthly",
+  id: null, customer_id: "", branch_id: null, title: "", start_date: todayIso(), min_term_months: 12, notice_months: 1, renewal: "monthly",
   billing_interval: "monthly", billing_mode: "advance", auto_issue: true, notes: "", lines: [],
 });
 
@@ -42,6 +42,8 @@ export default function ContractsPage() {
   const [mrr, setMrr] = useState("0");
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [smallBusiness, setSmallBusiness] = useState(false);
   const [form, setForm] = useState<Form | null>(null);
   const [detail, setDetail] = useState<Contract | null>(null);
   const [noticeDate, setNoticeDate] = useState(todayIso());
@@ -54,8 +56,10 @@ export default function ContractsPage() {
   }, []);
   useEffect(() => {
     load();
-    void api<Customer[]>("GET", "/api/customers").then(setCustomers);
-    void api<Product[]>("GET", "/api/products").then(setProducts);
+    void api<Customer[]>("GET", "/api/customers").then(setCustomers).catch(() => undefined);
+    void api<Product[]>("GET", "/api/products").then(setProducts).catch(() => undefined);
+    void api<{ branches: Branch[] }>("GET", "/api/branches").then((r) => setBranches(r.branches)).catch(() => undefined);
+    void api<CompanyProfile | null>("GET", "/api/company-profile").then((p) => { if (p?.small_business) setSmallBusiness(true); }).catch(() => undefined);
   }, [load]);
 
   async function act(fn: () => Promise<void>) {
@@ -75,7 +79,9 @@ export default function ContractsPage() {
   function addProduct(id: string) {
     const p = products.find((x) => x.id === id);
     if (!p || !form) return;
-    setForm({ ...form, title: form.title || p.name, lines: [...form.lines, { product_id: p.id, description: p.name, quantity: "1", unit_code: p.unit_code, unit_price: de(convertPrice(p.price, rateOf(p.tax_case), p.price_basis, mode)), tax_case: p.tax_case }] });
+    const tc = smallBusiness ? "OUT_KLEINUNTERNEHMER" : p.tax_case;
+    const price = smallBusiness ? p.price : convertPrice(p.price, rateOf(p.tax_case), p.price_basis, mode);
+    setForm({ ...form, title: form.title || p.name, lines: [...form.lines, { product_id: p.id, description: p.name, quantity: "1", unit_code: p.unit_code, unit_price: de(price), tax_case: tc }] });
   }
 
   const save = (e: FormEvent) => {
@@ -83,7 +89,7 @@ export default function ContractsPage() {
     if (!form) return;
     void act(async () => {
       const { id, ...rest } = form;
-      const body = { ...rest, lines: rest.lines.map((l) => ({ ...l, quantity: toApiDecimal(l.quantity), unit_price: toApiDecimal(l.unit_price) })) };
+      const body = { ...rest, branch_id: rest.branch_id || null, lines: rest.lines.map((l) => ({ ...l, quantity: toApiDecimal(l.quantity), unit_price: toApiDecimal(l.unit_price) })) };
       const saved = id ? await api<Contract>("PUT", `/api/contracts/${id}`, body) : await api<Contract>("POST", "/api/contracts", body);
       setForm(null); load(); await openDetail(saved.id);
     });
@@ -134,6 +140,14 @@ export default function ContractsPage() {
             <Field label="Nach der Mindestlaufzeit"><Select value={form.renewal} onChange={(e) => setForm({ ...form, renewal: e.target.value as Form["renewal"] })}>{Object.entries(RENEWAL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
             <Field label="Abrechnung"><Select value={form.billing_interval} onChange={(e) => setForm({ ...form, billing_interval: e.target.value as Form["billing_interval"] })}>{Object.entries(INTERVAL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
             <Field label="Zeitpunkt"><Select value={form.billing_mode} onChange={(e) => setForm({ ...form, billing_mode: e.target.value as Form["billing_mode"] })}><option value="advance">im Voraus</option><option value="arrears">nachträglich</option></Select></Field>
+            {branches.length > 0 && (
+              <Field label="Niederlassung (optional)">
+                <Select value={form.branch_id ?? ""} onChange={(e) => setForm({ ...form, branch_id: e.target.value || null })}>
+                  <option value="">– keine / allgemein –</option>
+                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
+                </Select>
+              </Field>
+            )}
             <label className="flex items-center gap-2 text-sm md:col-span-3"><input type="checkbox" checked={form.auto_issue} onChange={(e) => setForm({ ...form, auto_issue: e.target.checked })} /> Folgerechnungen automatisch ausstellen und festschreiben</label>
             <div className="md:col-span-3">
               <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -146,7 +160,11 @@ export default function ContractsPage() {
                   <Input aria-label="Menge" className="col-span-1 text-right" value={l.quantity} onChange={(e) => setForm({ ...form, lines: form.lines.map((x, j) => (j === i ? { ...x, quantity: e.target.value } : x)) })} />
                   <Select aria-label="Einheit" className="col-span-2" value={l.unit_code} onChange={(e) => setForm({ ...form, lines: form.lines.map((x, j) => (j === i ? { ...x, unit_code: e.target.value } : x)) })}>{UNITS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select>
                   <Input aria-label="Preis" className="col-span-2 text-right" value={l.unit_price} onChange={(e) => setForm({ ...form, lines: form.lines.map((x, j) => (j === i ? { ...x, unit_price: e.target.value } : x)) })} />
-                  <Select aria-label="USt" className="col-span-1" value={l.tax_case} onChange={(e) => setForm({ ...form, lines: form.lines.map((x, j) => (j === i ? { ...x, tax_case: e.target.value } : x)) })}>{TAX_CASES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select>
+                  {smallBusiness ? (
+                    <span className="col-span-1 self-center text-xs text-slate-500">0 % (§ 19)</span>
+                  ) : (
+                    <Select aria-label="USt" className="col-span-1" value={l.tax_case} onChange={(e) => setForm({ ...form, lines: form.lines.map((x, j) => (j === i ? { ...x, tax_case: e.target.value } : x)) })}>{TAX_CASES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</Select>
+                  )}
                   <button type="button" aria-label="Position entfernen" className="col-span-1 text-slate-400 hover:text-red-600" onClick={() => setForm({ ...form, lines: form.lines.filter((_, j) => j !== i) })}>✕</button>
                 </div>
               ))}

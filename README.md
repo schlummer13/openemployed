@@ -6,12 +6,12 @@
 
 ### Deine ganze Firma. Auf deinem Server. Ohne Abo.
 
-Rechnungen, Buchhaltung, **Lohn**, Personal, Verträge und Steuern für Selbstständige, UG und GmbH –
+Rechnungen, Buchhaltung, **Lohn**, Personal, **Terminkalender**, **Niederlassungen**, Verträge und Steuern für
+**Einzelunternehmen (inkl. Kleinunternehmer § 19 UStG), Freiberufler, GbR, UG und GmbH** –
 selbst gehostet, GoBD-konform und offen bis zur letzten Zeile.
 
 [![Lizenz: AGPL-3.0](https://img.shields.io/badge/Lizenz-AGPL--3.0-0d6662?style=for-the-badge)](LICENSE)
 [![Version](https://img.shields.io/badge/Version-0.9.0-2bbcac?style=for-the-badge)](VERSION)
-[![Tests](https://img.shields.io/badge/Tests-411%20gr%C3%BCn-16a34a?style=for-the-badge)](#entwicklung)
 [![Self-Hosted](https://img.shields.io/badge/Self--Hosted-Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)](#schnellstart)
 
 [**Schnellstart**](#schnellstart) · [Funktionen](#was-openemployed-kann) · [Lokal ausprobieren](docs/lokal-testen.md) ·
@@ -44,15 +44,17 @@ Läuft komplett auf deinem Server. Sogar die KI-Belegerkennung arbeitet lokal (O
 </td>
 <td width="33%" valign="top">
 
-**🧾 Lohn, der rechnet wie das Finanzamt**<br>
-Lohnsteuer nach dem amtlichen Programmablaufplan 2026, gegen den BMF-Rechner geprüft – inklusive Midijob, Dienstwagen
-und Pfändung.
+**🧾 Lohn & SV immer aktuell**<br>
+Lohnsteuer nach amtlichem BMF-Programmablaufplan – inklusive Midijob, Dienstwagen und Pfändung. **Sozialversicherungswerte &
+Krankenkassen-Zusatzbeiträge** werden automatisch per JSON-Feed oder ITSG-Stammdatendatei (XML, § 98a SGB IV) aktualisiert –
+ohne Software-Update.
 
 </td>
 <td width="33%" valign="top">
 
-**⚡ Schnell und stabil**<br>
-Übersicht in ~4 ms, 500 parallele Anfragen ohne einen einzigen Fehler. Healthchecks und automatischer Neustart für jeden Dienst.
+**🏢 Alle Rechtsformen & Standorte**<br>
+**Einzelunternehmen**, **Freiberufler**, **GbR**, **UG** und **GmbH** inkl. **Kleinunternehmerregelung (§ 19 UStG)**, **EÜR**
+(§ 4 Abs. 3 EStG), **Ist-Versteuerung** (§ 20 UStG) sowie **mehrere Niederlassungen** unter einer Firma mit Standort-BWA.
 
 </td>
 </tr>
@@ -65,15 +67,16 @@ Unveränderbares Journal mit Hash-Kette, Audit-Protokoll, Aufbewahrungsfristen u
 </td>
 <td valign="top">
 
-**✍️ Verträge rechtssicher unterschreiben**<br>
-Documenso ist automatisch verbunden. Das System prüft die Formvorschrift und schlägt den richtigen Weg vor – digital,
-qualifiziert oder auf Papier.
+**🏦 Klassische Banken & Neobanken**<br>
+FinTS/HBCI für Sparkassen & Volksbanken, **Open Banking / PSD2** (Enable Banking & GoCardless) für **N26, Revolut, Qonto,
+ING, DKB, Commerzbank**, direkte **Wise API** sowie CAMT.053, MT940 und CSV-Import (inkl. N26-CSV).
 
 </td>
 <td valign="top">
 
 **🇩🇪 Gemacht für Deutschland**<br>
-XRechnung 3.0, ZUGFeRD, Peppol, ELSTER, SEPA, DATEV, SKR03/04, Feiertage aller Bundesländer – komplett auf Deutsch.
+XRechnung 3.0, ZUGFeRD (EN 16931 XSD + Schematron geprüft, auch für § 19 UStG), Peppol, ELSTER, SEPA, DATEV, SKR03/04,
+Feiertage aller Bundesländer – komplett auf Deutsch.
 
 </td>
 </tr>
@@ -83,19 +86,22 @@ XRechnung 3.0, ZUGFeRD, Peppol, ELSTER, SEPA, DATEV, SKR03/04, Feiertage aller B
 
 | Bereich | Funktionen |
 |---|---|
+| **Rechtsformen & § 19 UStG** | **Einzelunternehmen**, **Freiberufler** (ohne Gewerbesteuer), **GbR**, **UG (haftungsbeschränkt)** und **GmbH**; durchgängige **Kleinunternehmerregelung (§ 19 UStG)** mit Umsatzgrenzen-Monitor (25.000 € / 100.000 € ab 2025), automatischem Hinweistext, 0-%-E-Rechnung (EN 16931 Kategorie `E`), Vorsteuer-Sperre und korrekter §-13b-Reverse-Charge-Behandlung; **EÜR** (§ 4 Abs. 3 EStG) und **Ist-Versteuerung** (§ 20 UStG) |
+| **Terminkalender** | Monats-, Wochen- und Listenansicht (`/kalender`), Kunden- und Niederlassungszuordnung, direkte Verknüpfung von **Dienstleistungen & Produkten** (mit automatischer B2B/B2C- & Kleinunternehmer-Steuerlogik), Konfliktprüfung, `.ics`-Kalenderexport sowie **1-Klick-Rechnung** und **Sammelrechnung** direkt aus Terminen |
+| **Niederlassungen** | Mehrere Filialen/Standorte unter einer Firma (`/niederlassungen`) mit Kostenstelle, Standortleiter und Adresse; Zuordnung in Rechnungen, Angeboten, Belegen, Verträgen, Projekten, Mitarbeitern und Terminen; **Standort-Controlling**, Vergleichs-Charts, **Standort-BWA** (inkl. aufgeteilter Lohnbuchungen) und Journal-/SuSa-Filter pro Niederlassung |
 | **Vertrieb** | Pipeline (Leads → Angebot → Vertrag), Angebote mit Online-Annahme, Verträge mit Abo-Abrechnung, Kundenportal |
-| **Rechnungen** | E-Rechnung ZUGFeRD/Factur-X und **XRechnung 3.0** (Leitweg-ID), Versand per E-Mail oder **Peppol**, Auslandskunden (EU-Reverse-Charge, Drittland), **Fremdwährungen** mit EZB-Kurs, Mahnwesen |
-| **Belege** | Belegpostfach (IMAP), Handy-Erfassung, Lieferanten-Regeln, lokale KI-Erkennung (Ollama/Qwen) |
-| **Buchhaltung** | Doppelte Buchführung SKR03/SKR04, Bankimport (CAMT/MT940/CSV, FinTS), Anlagen und AfA, Eröffnungsbilanz, DATEV-Import/-Export, Monatsabschluss, Jahresabschluss-Paket |
+| **Rechnungen** | E-Rechnung ZUGFeRD/Factur-X und **XRechnung 3.0** (Leitweg-ID, auch für Kleinunternehmer ohne USt-IdNr./HRB), Versand per E-Mail oder **Peppol**, Auslandskunden (EU-Reverse-Charge, Drittland), **Fremdwährungen** mit EZB-Kurs, Mahnwesen |
+| **Belege** | Belegpostfach (IMAP), Handy-Erfassung, Lieferanten-Regeln, lokale KI-Erkennung (Ollama/Qwen), automatische Bewirtungs- (70/30) und §-13b-Logik |
+| **Buchhaltung & Banking** | Doppelte Buchführung SKR03/SKR04 mit Standort-Filter, **Open Banking / PSD2** (Enable Banking & GoCardless für N26, Revolut, Qonto, ING, DKB u. v. m.), **Wise Business API**, **FinTS/HBCI** (mit DB-gestütztem TAN-Dialog), Bankimport (CAMT.053, MT940, CSV inkl. N26-Format), automatische Zahlungszuordnung, Anlagen & AfA, Eröffnungsbilanz, DATEV-Export (inkl. EU/Drittland & § 19 UStG), Monats- & Jahresabschluss |
 | **Zahlungsverkehr** | SEPA-Überweisungen (pain.001) und -Lastschriften mit Mandaten (pain.008) |
-| **Lohn** | Lohnsteuer exakt nach amtlichem Programmablaufplan 2026 (gegen BMF-Rechner geprüft), Midijob/Übergangsbereich, Minijob, Sonderzahlungen, Sachbezüge und Dienstwagen, Pfändung (§ 850c ZPO), Entgeltabrechnung mit allen Pflichtangaben, DEÜV-Meldungen, Beitragsnachweise, Lohnsteuerbescheinigung, Lohnbuchung, **Mitarbeiter-Portal** |
+| **Lohn & automatische SV-Werte** | Lohnsteuer exakt nach amtlichem BMF-Programmablaufplan (gegen BMF-Rechner geprüft), Midijob/Übergangsbereich, Minijob, Sonderzahlungen, Sachbezüge & Dienstwagen, Pfändung (§ 850c ZPO), DEÜV-Meldungen, Beitragsnachweise, Lohnsteuerbescheinigung, Lohnbuchung je Niederlassung, **Mitarbeiter-Portal**; **automatischer Bezug aktueller Sozialversicherungswerte & Krankenkassen-Zusatzbeiträge** (JSON-Feed oder amtliche ITSG/GKV-AG Stammdatendatei XML nach § 98a SGB IV) inkl. wöchentlichem Job, Plausibilitätsprüfung & BMF-PAP-Check |
 | **Personal** | Stempeluhr, Urlaub und Abwesenheiten, Feiertage aller Bundesländer im Kalender, Überstunden und Zeitkonto, On-/Offboarding-Checklisten, digitale Personalakte mit Vertragsvorlagen |
 | **Signaturen** | Verträge über **Documenso** (automatisch verbunden), Prüfung der Formvorschriften (Textform/Schriftform), optional qualifizierte elektronische Signatur über externen Anbieter, sonst Ausdruck oder E-Mail mit Scan-Rücklauf |
-| **Steuern** | UStVA mit ELSTER-Versand (ERiC), ZM, Dauerfristverlängerung, KSt-/GewSt-Vorauszahlungen, BWA mit Vorjahresvergleich |
-| **Archiv** | Revisionssicher: Hash-Kette, Aufbewahrungsfristen, Volltextsuche, gesendete E-Mails als .eml, Spiegelung auf S3 (Object Lock) / WebDAV / Festplatte, GoBD-Export mit Prüfskript |
+| **Steuern** | UStVA (Soll- oder **Ist-Versteuerung nach § 20 UStG** inkl. anteiliger Teilzahlungen) mit ELSTER-Versand (ERiC), ZM, Dauerfristverlängerung, rechtsformabhängige Ertragsteuerschätzung (KSt/GewSt für UG/GmbH, ESt nach § 32a + § 35 GewSt-Anrechnung für Einzelunternehmen/GbR, GewSt-Befreiung für Freiberufler, EÜR-Basis), BWA gesamt & pro Niederlassung |
+| **Archiv** | Revisionssicher: Hash-Kette, Aufbewahrungsfristen, Volltextsuche, gesendete E-Mails als .eml, Spiegelung auf S3 (Object Lock) / WebDAV / Festplatte, GoBD-Export (Z3) mit Prüfskript |
 | **Team** | Projekte (Kanban), Zeiterfassung mit Abrechnung, Reisekosten |
-| **Automatisierung** | Eingebaute Jobs plus eigene **Workflows** (Cron/Ereignis, Blöcke mit Wenn/Sonst, E-Mail, Aufgabe, HTTP, Python in Sandbox), REST-API-Schlüssel, signierte Webhooks |
-| **Verwaltung** | Mehrere Firmen, Rollen (Geschäftsführung, Buchhaltung, Steuerberater nur lesen, Mitarbeiter), Anmeldung per Google, Microsoft, OIDC oder E-Mail + Passwort + 2FA, Einstellungen in der App, Datensicherung |
+| **Automatisierung** | Eingebaute Jobs (inkl. Open-Banking-Abruf & SV-Werte-Sync) plus eigene **Workflows** (Cron/Ereignis, Blöcke mit Wenn/Sonst, E-Mail, Aufgabe, HTTP, Python in Sandbox), REST-API-Schlüssel, signierte Webhooks |
+| **Verwaltung** | Mehrere Firmen & Niederlassungen, Rollenrechte (Geschäftsführung, Buchhaltung, Steuerberater nur lesen, Mitarbeiter + eigene Rollen), Anmeldung per Google, Microsoft, OIDC oder E-Mail + Passwort + 2FA, Einstellungen in der App, Datensicherung |
 
 ## Schnellstart
 

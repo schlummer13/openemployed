@@ -17,7 +17,7 @@ function inline(text: string, key = 0): ReactNode[] {
     else {
       const mm = t.match(/^\[([^\]]+)\]\(([^)]+)\)$/)!;
       const href = mm[2]!;
-      const safe = /^(https?:|\/|#|mailto:)/.test(href) ? href : "#";
+      const safe = /^(https?:|\/(?!\/)|#|mailto:)/.test(href) ? href : "#";
       out.push(<a key={i++} href={safe} className="font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 hover:decoration-brand-600 dark:text-brand-300" {...(safe.startsWith("http") ? { target: "_blank", rel: "noreferrer" } : {})}>{mm[1]}</a>);
     }
     last = m.index + t.length;

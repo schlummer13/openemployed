@@ -41,12 +41,17 @@ ROLES: dict[str, tuple[str, str]] = {
     "payables": ("1600", "3300"),
     "revenue_19": ("8400", "4400"),
     "revenue_7": ("8300", "4300"),
+    "revenue_kleinunternehmer": ("8195", "4185"),
     "output_vat_19": ("1776", "3806"),
     "output_vat_7": ("1771", "3801"),
     "input_vat_19": ("1576", "1406"),
     "input_vat_7": ("1571", "1401"),
     "rc_input_vat_19": ("1577", "1407"),
     "rc_output_vat_19": ("1787", "3837"),
+    "non_deductible_vat_19": ("4306", "6348"),
+    "private_withdrawal": ("1800", "2100"),
+    "private_tax": ("1810", "2150"),
+    "private_deposit": ("1890", "2180"),
     "hospitality": ("4650", "6640"),
     "hospitality_nd": ("4654", "6644"),
     # Anlagen und Abschluss (mit dem Steuerberater abstimmen)
@@ -190,6 +195,7 @@ async def post(
     ai_model: str | None = None,
     ai_reasoning: str | None = None,
     closing: bool = False,
+    branch_id: UUID | None = None,
 ) -> UUID:
     """Prüft, schreibt im Ledger fest (lückenlose Nummer, Periodensperre) und legt den Buchungssatz an.
 
@@ -241,10 +247,10 @@ async def post(
                          "lines": [{"account": ln.account, "debit": ln.debit, "credit": ln.credit, "note": ln.note} for ln in lines]})
     params = {"id": entry_id, "t": tenant_id, "c": chart, "d": booking_date, "dd": document_date, "desc": description[:300],
               "ref": document_ref, "st": source_type, "sid": source_id, "m": method, "am": ai_model, "ar": ai_reasoning, "a": actor,
-              "rid": sealed.id if sealed else None, "h": sealed.hash if sealed else None, "cl": closing}
+              "rid": sealed.id if sealed else None, "h": sealed.hash if sealed else None, "cl": closing, "bid": branch_id}
     cols = "id, tenant_id, chart, entry_date, document_date, description, document_ref, source_type, source_id, method, ai_model, " \
-        "ai_reasoning, created_by, ledger_record_id, ledger_hash, closing"
-    vals = ":id, :t, :c, :d, :dd, :desc, :ref, :st, :sid, :m, :am, :ar, :a, :rid, :h, :cl"
+        "ai_reasoning, created_by, ledger_record_id, ledger_hash, closing, branch_id"
+    vals = ":id, :t, :c, :d, :dd, :desc, :ref, :st, :sid, :m, :am, :ar, :a, :rid, :h, :cl, :bid"
     if sealed is not None and sealed.document_number:
         cols += ", number"
         vals += ", :num"
@@ -268,7 +274,12 @@ def invoice_lines(chart: str, snapshot: dict[str, Any]) -> list[Line]:
     fx = snapshot.get("exchange_rate")
     lines: list[Line] = []
     total = D(0)
-    zero_rated = {"K": "revenue_ig_goods", "AE": "revenue_eu_service", "O": "revenue_third_country"}
+    zero_rated = {
+        "E": "revenue_kleinunternehmer",
+        "K": "revenue_ig_goods",
+        "AE": "revenue_eu_service",
+        "O": "revenue_third_country",
+    }
     for g in snapshot["tax_breakdown"]:
         net, tax = to_eur(g["taxable_amount"], fx), to_eur(g["tax_amount"], fx)
         if g["category"] in zero_rated:
@@ -302,19 +313,30 @@ def payment_lines(chart: str, p: dict[str, Any]) -> list[Line]:
 
 
 def receipt_tax_lines(chart: str, r: dict[str, Any], expense_lines: list[Line]) -> list[Line]:
-    """Ergänzt zu den Aufwandszeilen (Summe = Aufwandsbasis) die Steuer- und Gegenbuchung."""
+    """Ergänzt zu den Aufwandszeilen (Summe = Aufwandsbasis) die Steuer- und Gegenbuchung.
+
+    Berücksichtigt Kleinunternehmer (§ 19 UStG): ist ``input_tax_amount == 0``, wird bei inländischen
+    Belegen keine Vorsteuer gebucht (Brutto = Aufwand), und bei §-13b-Reverse-Charge wird statt
+    abziehbarer Vorsteuer das Konto für nicht abziehbare Vorsteuer im Soll gebucht (Soll = Haben).
+    """
     case = r["tax_case"]
     gross, net = D(r["gross_amount"]), D(r["net_amount"])
+    input_tax = D(r.get("input_tax_amount", 0))
     lines = list(expense_lines)
     if case in ("IN_DE_19", "IN_BEWIRTUNG", "IN_EINFUHR"):
-        lines.append(Line(acc(chart, "input_vat_19"), debit=D(r["input_tax_amount"]), note="Vorsteuer 19 %"))
+        if input_tax:
+            lines.append(Line(acc(chart, "input_vat_19"), debit=input_tax, note="Vorsteuer 19 %"))
         payable = gross
     elif case == "IN_DE_7":
-        lines.append(Line(acc(chart, "input_vat_7"), debit=D(r["input_tax_amount"]), note="Vorsteuer 7 %"))
+        if input_tax:
+            lines.append(Line(acc(chart, "input_vat_7"), debit=input_tax, note="Vorsteuer 7 %"))
         payable = gross
     elif case in ("IN_13B_EU_SERVICE", "IN_13B_DRITTLAND_SERVICE", "IN_IG_ERWERB"):
         rc = D(r["rc_tax_amount"])
-        lines.append(Line(acc(chart, "rc_input_vat_19"), debit=rc, note="Vorsteuer § 13b"))
+        if input_tax:
+            lines.append(Line(acc(chart, "rc_input_vat_19"), debit=input_tax, note="Vorsteuer § 13b"))
+        elif rc:
+            lines.append(Line(acc(chart, "non_deductible_vat_19"), debit=rc, note="Nicht abziehbare USt § 13b (§ 19 UStG)"))
         lines.append(Line(acc(chart, "rc_output_vat_19"), credit=rc, note="Umsatzsteuer § 13b"))
         payable = net
     else:  # ohne Vorsteuerabzug
@@ -325,7 +347,13 @@ def receipt_tax_lines(chart: str, r: dict[str, Any], expense_lines: list[Line]) 
 
 def expense_base(r: dict[str, Any]) -> Decimal:
     """Betrag, der auf Aufwands-/Anlagekonten verteilt wird."""
-    if r["tax_case"] in ("IN_OHNE_VST", "IN_NICHT_ABZIEHBAR"):
+    case = r["tax_case"]
+    if case in ("IN_OHNE_VST", "IN_NICHT_ABZIEHBAR"):
+        return D(r["gross_amount"])
+    if case in ("IN_13B_EU_SERVICE", "IN_13B_DRITTLAND_SERVICE", "IN_IG_ERWERB"):
+        return D(r["net_amount"])
+    # Kleinunternehmer: keine Vorsteuer → Bruttobetrag ist Aufwandsbasis
+    if D(r.get("input_tax_amount", 0)) == 0:
         return D(r["gross_amount"])
     return D(r["net_amount"])
 
@@ -349,8 +377,8 @@ async def ensure_postings(conn: AsyncConnection, ledger: Any, tenant_id: UUID, a
         (
             await conn.execute(
                 text(
-                    "SELECT i.id, i.number, i.kind, i.issue_date, i.snapshot FROM invoices i WHERE i.tenant_id = :t AND i.status = "
-                    "'issued' "
+                    "SELECT i.id, i.number, i.kind, i.issue_date, i.snapshot, i.branch_id FROM invoices i "
+                    "WHERE i.tenant_id = :t AND i.status = 'issued' "
                     "AND NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.source_type = 'invoice' AND j.source_id = i.id) ORDER BY "
                     "i.issue_date"
                 ),
@@ -374,13 +402,14 @@ async def ensure_postings(conn: AsyncConnection, ledger: Any, tenant_id: UUID, a
             lines=invoice_lines(chart, inv["snapshot"]),
             method="rule",
             actor=actor,
+            branch_id=inv.get("branch_id"),
         )
         n += 1
     payments = (
         (
             await conn.execute(
                 text(
-                    "SELECT p.id, p.paid_on, p.amount, p.amount_eur, p.reversed_at, i.number, i.exchange_rate FROM payments p "
+                    "SELECT p.id, p.paid_on, p.amount, p.amount_eur, p.reversed_at, i.number, i.exchange_rate, i.branch_id FROM payments p "
                     "JOIN invoices i ON i.id = p.invoice_id "
                     "WHERE p.tenant_id = :t AND NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.source_type = 'payment' AND "
                     "j.source_id = p.id) "
@@ -406,6 +435,7 @@ async def ensure_postings(conn: AsyncConnection, ledger: Any, tenant_id: UUID, a
             method="rule",
             actor=actor,
             lines=payment_lines(chart, dict(p)),
+            branch_id=p.get("branch_id"),
         )
         n += 1
     from app.services.invoices import BERLIN
@@ -414,7 +444,7 @@ async def ensure_postings(conn: AsyncConnection, ledger: Any, tenant_id: UUID, a
         (
             await conn.execute(
                 text(
-                    "SELECT p.id, p.reversed_at, p.amount, p.amount_eur, i.number, i.exchange_rate FROM payments p "
+                    "SELECT p.id, p.reversed_at, p.amount, p.amount_eur, i.number, i.exchange_rate, i.branch_id FROM payments p "
                     "JOIN invoices i ON i.id = p.invoice_id WHERE "
                     "p.tenant_id = :t "
                     "AND p.reversed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.source_type = "
@@ -441,6 +471,7 @@ async def ensure_postings(conn: AsyncConnection, ledger: Any, tenant_id: UUID, a
             method="rule",
             actor=actor,
             lines=[Line(ln.account, debit=ln.credit, credit=ln.debit, note=ln.note) for ln in payment_lines(chart, dict(p))],
+            branch_id=p.get("branch_id"),
         )
         n += 1
     receipts = (
@@ -473,13 +504,15 @@ async def ensure_postings(conn: AsyncConnection, ledger: Any, tenant_id: UUID, a
             method="rule",
             actor=actor,
             lines=receipt_tax_lines(chart, rd, default_expense_lines(chart, rd, rd.get("expense_account"))),
+            branch_id=rd.get("branch_id"),
         )
         n += 1
     rpaid = (
         (
             await conn.execute(
                 text(
-                    "SELECT r.id, r.paid_on, r.gross_amount, r.net_amount, r.tax_case, r.invoice_number, r.description FROM receipts r "
+                    "SELECT r.id, r.paid_on, r.gross_amount, r.net_amount, r.tax_case, r.invoice_number, r.description, r.branch_id "
+                    "FROM receipts r "
                     "WHERE r.tenant_id = :t AND r.status = 'booked' AND r.kind = 'expense' AND r.paid_on IS NOT NULL "
                     "AND NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.source_type = 'receipt_payment' AND j.source_id = r.id)"
                 ),
@@ -508,6 +541,7 @@ async def ensure_postings(conn: AsyncConnection, ledger: Any, tenant_id: UUID, a
             method="rule",
             actor=actor,
             lines=[Line(acc(chart, "payables"), debit=amount), Line(acc(chart, "bank"), credit=amount)],
+            branch_id=r.get("branch_id"),
         )
         n += 1
     return n
@@ -541,7 +575,7 @@ ASSIGN_SCHEMA: dict[str, Any] = {
 }
 
 ASSIGN_SYSTEM = (
-    "Du bist Bilanzbuchhalter einer deutschen UG (haftungsbeschränkt) und kontierst Eingangsbelege im Kontenrahmen {chart}. "
+    "Du bist Buchhalter eines deutschen Unternehmens und kontierst Eingangsbelege im Kontenrahmen {chart}. "
     "Verteile den vorgegebenen Betrag vollständig auf die passenden Aufwands- oder Anlagekonten aus der Liste (Summe exakt "
     "gleich dem Betrag). Teile nur auf, wenn der Beleg verschiedene Leistungsarten enthält. Wirtschaftsgüter über 800 € netto "
     "sind Anlagevermögen (Anlagekonto), bis 800 € netto sofort abschreibbare GWG. Vorsteuer und Gegenkonto bucht das System "
@@ -627,36 +661,42 @@ def validate_assignment(result: dict[str, Any], *, base: Decimal, allowed: set[s
     return lines
 
 
-async def book_receipt_with_ai(
-    conn: AsyncConnection, ledger: Any, provider: Any, tenant_id: UUID, receipt_id: UUID, actor: str
-) -> dict[str, Any]:
-    """Ein Klick: KI kontiert → Prüfung → Beleg festschreiben → Buchungssatz (mit Begründung) schreiben."""
-    from app.services import receipts as rc
-
-    r = await rc.get_receipt(conn, tenant_id, receipt_id, lock=True)
-    if r["status"] != "draft":
-        raise AccountingError("Beleg ist bereits gebucht")
-    chart = await chart_of(conn, tenant_id)
-    allowed = ai_accounts(await accounts(conn, chart))
-    file = None
-    if r["file_id"]:
-        f = await rc.get_file(conn, tenant_id, r["file_id"])
-        file = (bytes(f["content"]), f["mime_type"])
-    rd = dict(r)
+async def _run_ai_assignment(
+    provider: Any, *, chart: str, rd: dict[str, Any], allowed: list[dict[str, Any]], file: tuple[bytes, str] | None
+) -> tuple[dict[str, Any], str]:
     numbers = {a["number"] for a in allowed}
     try:
         result, used_model = await ai_assign(provider, chart=chart, receipt=rd, allowed=allowed, file=file)
     except AccountingError:
         if file is None:
             raise
-        result = {}  # unbrauchbare Antwort (z. B. abgeschnitten) → zweiter Versuch unten
+        result, used_model = {}, str(provider.label)
     if file is not None and result.get("category") != "hospitality":
         try:
             validate_assignment(result, base=expense_base(rd), allowed=numbers)
         except AccountingError:
-            # Zweiter Versuch nur mit den erfassten Belegdaten: kleinere lokale Modelle lassen sich vom Dokumenttext
-            # gelegentlich ablenken. Auch dieses Ergebnis wird unten vollständig geprüft.
             result, used_model = await ai_assign(provider, chart=chart, receipt=rd, allowed=allowed, file=None)
+    return result, used_model
+
+
+async def _commit_ai_booking(
+    conn: AsyncConnection,
+    ledger: Any,
+    tenant_id: UUID,
+    receipt_id: UUID,
+    actor: str,
+    *,
+    chart: str,
+    allowed: list[dict[str, Any]],
+    result: dict[str, Any],
+    used_model: str,
+) -> dict[str, Any]:
+    from app.services import receipts as rc
+
+    r = await rc.get_receipt(conn, tenant_id, receipt_id, lock=True)
+    if r["status"] != "draft":
+        raise AccountingError("Beleg ist bereits gebucht")
+    rd = dict(r)
     hospitality = rd["tax_case"] == "IN_BEWIRTUNG" or result.get("category") == "hospitality"
     if result.get("category") and result["category"] != rd["category"] and not hospitality:
         await rc.save_draft(
@@ -675,6 +715,7 @@ async def book_receipt_with_ai(
                     "net_amount",
                     "tax_amount",
                     "paid_on",
+                    "branch_id",
                 )
             }
             | {"category": result["category"]},
@@ -703,6 +744,7 @@ async def book_receipt_with_ai(
         actor=actor,
         ai_model=used_model,
         ai_reasoning=f"{result.get('reasoning', '')} (Sicherheit {result.get('confidence', '–')})"[:2000],
+        branch_id=rd.get("branch_id"),
     )
     await audit.record(
         conn,
@@ -716,57 +758,118 @@ async def book_receipt_with_ai(
     return {"receipt": booked, "entry_id": entry_id, "reasoning": result.get("reasoning"), "lines": len(expense)}
 
 
+async def book_receipt_with_ai(
+    conn: AsyncConnection, ledger: Any, provider: Any, tenant_id: UUID, receipt_id: UUID, actor: str
+) -> dict[str, Any]:
+    """Ein Klick: KI kontiert → Prüfung → Beleg festschreiben → Buchungssatz (mit Begründung) schreiben."""
+    from app.services import receipts as rc
+
+    r = await rc.get_receipt(conn, tenant_id, receipt_id, lock=True)
+    if r["status"] != "draft":
+        raise AccountingError("Beleg ist bereits gebucht")
+    chart = await chart_of(conn, tenant_id)
+    allowed = ai_accounts(await accounts(conn, chart))
+    file = None
+    if r["file_id"]:
+        f = await rc.get_file(conn, tenant_id, r["file_id"])
+        file = (bytes(f["content"]), f["mime_type"])
+    result, used_model = await _run_ai_assignment(provider, chart=chart, rd=dict(r), allowed=allowed, file=file)
+    return await _commit_ai_booking(
+        conn, ledger, tenant_id, receipt_id, actor, chart=chart, allowed=allowed, result=result, used_model=used_model
+    )
+
+
+async def book_receipt_with_ai_detached(
+    engine: Any, ledger: Any, provider: Any, tenant_id: UUID, receipt_id: UUID, actor: str
+) -> dict[str, Any]:
+    """Wie book_receipt_with_ai, führt den KI-Aufruf aber außerhalb der DB-Transaktion aus (kein idle-in-transaction Timeout)."""
+    from app.services import receipts as rc
+
+    async with engine.connect() as conn:
+        r = await rc.get_receipt(conn, tenant_id, receipt_id)
+        if r["status"] != "draft":
+            raise AccountingError("Beleg ist bereits gebucht")
+        chart = await chart_of(conn, tenant_id)
+        allowed = ai_accounts(await accounts(conn, chart))
+        file = None
+        if r["file_id"]:
+            f = await rc.get_file(conn, tenant_id, r["file_id"])
+            file = (bytes(f["content"]), f["mime_type"])
+        rd = dict(r)
+    result, used_model = await _run_ai_assignment(provider, chart=chart, rd=rd, allowed=allowed, file=file)
+    async with engine.begin() as conn:
+        return await _commit_ai_booking(
+            conn, ledger, tenant_id, receipt_id, actor, chart=chart, allowed=allowed, result=result, used_model=used_model
+        )
+
+
 # ───────────────────────── Auswertungen ─────────────────────────
 
 
-async def journal(conn: AsyncConnection, tenant_id: UUID, start: dt.date, end: dt.date) -> list[dict[str, Any]]:
+async def journal(
+    conn: AsyncConnection, tenant_id: UUID, start: dt.date, end: dt.date, *, branch_id: UUID | None = None
+) -> list[dict[str, Any]]:
+    branch_sql = " AND branch_id = :b" if branch_id is not None else ""
+    params: dict[str, Any] = {"t": tenant_id, "s": start, "e": end}
+    if branch_id is not None:
+        params["b"] = branch_id
     entries = (
         (
             await conn.execute(
                 text(
                     "SELECT id, number, chart, entry_date, document_date, ledger_hash, created_at, closing, description, document_ref, "
-                    "source_type, "
-                    "source_id, method, ai_model, "
-                    "ai_reasoning, created_by "
-                    "FROM journal_entries WHERE tenant_id = :t AND entry_date BETWEEN :s AND :e ORDER BY entry_date, number"
+                    "source_type, source_id, branch_id, method, ai_model, ai_reasoning, created_by "
+                    f"FROM journal_entries WHERE tenant_id = :t AND entry_date BETWEEN :s AND :e{branch_sql} "
+                    "ORDER BY entry_date, number"
                 ),
-                {"t": tenant_id, "s": start, "e": end},
+                params,
             )
         )
         .mappings()
         .all()
     )
-    out = []
-    for e in entries:
-        lines = (
-            (
-                await conn.execute(
-                    text(
-                        "SELECT l.account, l.debit, l.credit, l.note, a.name FROM journal_lines l LEFT JOIN accounts a ON a.chart = :c "
-                        "AND a.number = l.account "
-                        "WHERE l.entry_id = :id ORDER BY l.position"
-                    ),
-                    {"id": e["id"], "c": e["chart"]},
-                )
+    if not entries:
+        return []
+    ids = [e["id"] for e in entries]
+    all_lines = (
+        (
+            await conn.execute(
+                text(
+                    "SELECT l.entry_id, l.account, l.debit, l.credit, l.note, a.name FROM journal_lines l "
+                    "JOIN journal_entries j ON j.id = l.entry_id "
+                    "LEFT JOIN accounts a ON a.chart = j.chart AND a.number = l.account "
+                    "WHERE l.entry_id = ANY(:ids) ORDER BY l.entry_id, l.position"
+                ),
+                {"ids": ids},
             )
-            .mappings()
-            .all()
         )
-        out.append(dict(e) | {"lines": [dict(ln) for ln in lines]})
-    return out
+        .mappings()
+        .all()
+    )
+    by_entry: dict[UUID, list[dict[str, Any]]] = {}
+    for ln in all_lines:
+        by_entry.setdefault(ln["entry_id"], []).append({k: v for k, v in ln.items() if k != "entry_id"})
+    return [dict(e) | {"lines": by_entry.get(e["id"], [])} for e in entries]
 
 
-async def balances(conn: AsyncConnection, tenant_id: UUID, start: dt.date, end: dt.date) -> dict[str, Any]:
+async def balances(
+    conn: AsyncConnection, tenant_id: UUID, start: dt.date, end: dt.date, *, branch_id: UUID | None = None
+) -> dict[str, Any]:
     chart = await chart_of(conn, tenant_id)
+    branch_sql = " AND j.branch_id = :b" if branch_id is not None else ""
+    params: dict[str, Any] = {"t": tenant_id, "s": start, "e": end}
+    if branch_id is not None:
+        params["b"] = branch_id
     rows = (
         (
             await conn.execute(
                 text(
                     "SELECT l.account, a.name, a.type, SUM(l.debit) AS debit, SUM(l.credit) AS credit FROM journal_lines l "
                     "JOIN journal_entries j ON j.id = l.entry_id LEFT JOIN accounts a ON a.chart = j.chart AND a.number = l.account "
-                    "WHERE j.tenant_id = :t AND j.entry_date BETWEEN :s AND :e GROUP BY l.account, a.name, a.type ORDER BY l.account"
+                    f"WHERE j.tenant_id = :t AND j.entry_date BETWEEN :s AND :e{branch_sql} "
+                    "GROUP BY l.account, a.name, a.type ORDER BY l.account"
                 ),
-                {"t": tenant_id, "s": start, "e": end},
+                params,
             )
         )
         .mappings()

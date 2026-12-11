@@ -24,7 +24,8 @@ function parseDuration(v: string): number | null {
   const n = Number(s);
   return Number.isFinite(n) && n > 0 ? Math.round(n * 60) : null;
 }
-const monthStart = () => new Date().toISOString().slice(0, 8) + "01";
+import { todayBerlin } from "@/lib/dates";
+const monthStart = () => todayBerlin().slice(0, 8) + "01";
 
 export default function TimePage() {
   const [entries, setEntries] = useState<Entry[] | null>(null);
@@ -32,7 +33,7 @@ export default function TimePage() {
   const [people, setPeople] = useState<Person[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [filter, setFilter] = useState({ project: "", from: monthStart(), to: "" });
-  const [form, setForm] = useState({ project_id: "", shareholder_id: "", work_date: new Date().toISOString().slice(0, 10), duration: "", description: "", billable: true });
+  const [form, setForm] = useState({ project_id: "", shareholder_id: "", work_date: todayBerlin(), duration: "", description: "", billable: true });
   const [busy, setBusy] = useState(false);
   const { toast, confirm, prompt } = useFeedback();
 
@@ -43,7 +44,7 @@ export default function TimePage() {
   useEffect(load, [load]);
   useEffect(() => {
     void api<Project[]>("GET", "/api/projects").then((p) => { setProjects(p); setForm((f) => ({ ...f, project_id: f.project_id || p[0]?.id || "" })); });
-    void api<{ shareholders: Person[] }>("GET", "/api/team").then((t) => setPeople(t.shareholders));
+    void api<{ shareholders: Person[] }>("GET", "/api/team/directory").then((t) => setPeople(t.shareholders)).catch(() => undefined);
     void api<Customer[]>("GET", "/api/customers").then(setCustomers);
   }, []);
 

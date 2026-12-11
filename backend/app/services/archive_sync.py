@@ -254,13 +254,19 @@ async def targets(conn: AsyncConnection, tenant_id: UUID) -> list[dict[str, Any]
     return [dict(r) | {"documents": total} for r in rows]
 
 
-def _client(t: dict[str, Any], secret: dict[str, str]) -> S3 | WebDAV | Folder:
+def _client(t: dict[str, Any], secret: dict[str, str], tenant_id: UUID | None = None) -> S3 | WebDAV | Folder:
     cfg = t["config"]
     if t["kind"] == "s3":
         return S3(cfg["endpoint"], cfg["bucket"], cfg.get("region", ""), secret.get("access_key", ""), secret.get("secret_key", ""))
     if t["kind"] == "webdav":
         return WebDAV(cfg["url"], cfg.get("username", ""), secret.get("password", ""))
-    return Folder(cfg.get("subfolder", "archiv"))
+    sub = cfg.get("subfolder", "archiv")
+    if tenant_id is not None:
+        from app.core.config import get_settings
+
+        if tenant_id != get_settings().tenant_id:
+            sub = f"{tenant_id}_{_safe(sub)}"
+    return Folder(sub)
 
 
 async def _target(conn: AsyncConnection, tenant_id: UUID, target_id: UUID) -> dict[str, Any]:
@@ -278,10 +284,21 @@ async def save_target(conn: AsyncConnection, tenant_id: UUID, target_id: UUID | 
         raise ConflictError("Endpoint und Bucket angeben")
     if data["kind"] == "webdav" and not cfg.get("url"):
         raise ConflictError("WebDAV-Adresse angeben")
+    from app.core.config import get_settings
+    from app.services.webhooks import check_target
+
+    is_prod = get_settings().is_production
+    extra_http = set(filter(None, os.environ.get("ARCHIVE_ALLOW_HTTP_HOSTS", "").split(",")))
+    local_ok = extra_http if is_prod else ({"localhost", "seaweedfs", "minio"} | extra_http)
     for key in ("endpoint", "url"):
-        local_ok = {"localhost", "seaweedfs", "minio", *filter(None, os.environ.get("ARCHIVE_ALLOW_HTTP_HOSTS", "").split(","))}
-        if cfg.get(key) and urlparse(cfg[key]).scheme != "https" and urlparse(cfg[key]).hostname not in local_ok:
+        val = cfg.get(key)
+        if not val:
+            continue
+        parsed = urlparse(val)
+        if parsed.scheme != "https" and parsed.hostname not in local_ok:
             raise ConflictError("Nur verschlüsselte Verbindungen (https://)")
+        if parsed.hostname not in local_ok:
+            await check_target(val)
     params = {"t": tenant_id, "n": data["name"], "k": data["kind"], "c": json.dumps(cfg),
               "ol": bool(data.get("object_lock")) and data["kind"] == "s3",
               "lm": data.get("lock_mode") or "COMPLIANCE", "s": data.get("schedule") or "daily", "e": data.get("enabled", True), "a": actor}
@@ -314,7 +331,7 @@ async def delete_target(conn: AsyncConnection, tenant_id: UUID, target_id: UUID,
 
 async def test_target(conn: AsyncConnection, tenant_id: UUID, target_id: UUID) -> dict[str, Any]:
     t = await _target(conn, tenant_id, target_id)
-    client = _client(t, decrypt(t["secret_enc"]))
+    client = _client(t, decrypt(t["secret_enc"]), tenant_id)
     try:
         if isinstance(client, S3):
             lock = await client.object_lock_enabled()
@@ -337,7 +354,7 @@ async def test_target(conn: AsyncConnection, tenant_id: UUID, target_id: UUID) -
 
 async def sync_target(conn: AsyncConnection, tenant_id: UUID, target_id: UUID, *, limit: int = 500) -> dict[str, Any]:
     t = await _target(conn, tenant_id, target_id)
-    client = _client(t, decrypt(t["secret_enc"]))
+    client = _client(t, decrypt(t["secret_enc"]), tenant_id)
     prefix = t["config"].get("prefix", "openemployed") if t["kind"] != "folder" else ""
     if isinstance(client, Folder):
         client.check()
@@ -417,7 +434,7 @@ async def sync_target(conn: AsyncConnection, tenant_id: UUID, target_id: UUID, *
 async def verify_target(conn: AsyncConnection, tenant_id: UUID, target_id: UUID, *, sample: int | None = None) -> dict[str, Any]:
     """Prüft jede (oder eine Stichprobe der) Kopie: vorhanden, Größe, Prüfsumme (S3: ETag = MD5; Ordner: SHA-256), Sperrfrist."""
     t = await _target(conn, tenant_id, target_id)
-    client = _client(t, decrypt(t["secret_enc"]))
+    client = _client(t, decrypt(t["secret_enc"]), tenant_id)
     rows = (await conn.execute(text(
         "SELECT id, location, sha256, md5, size, locked_until FROM archive_replicas WHERE target_id = :tg "
         "AND status IN ('ok', 'missing', 'error') "

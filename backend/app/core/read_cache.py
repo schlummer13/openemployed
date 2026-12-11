@@ -9,6 +9,7 @@ Ledger-Abfragen) und das Tagesdatum ist Teil des Schlüssels. Kosten der Prüfun
 
 from __future__ import annotations
 
+import copy
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -23,19 +24,20 @@ stats = {"hits": 0, "misses": 0}
 
 async def cached(conn: AsyncConnection, key: tuple[Any, ...], compute: Callable[[], Awaitable[Any]], *, ttl: float = 30.0) -> Any:
     row = (await conn.execute(text(
-        "SELECT (SELECT coalesce(max(id), 0) FROM audit_log), (SELECT last_value FROM read_cache_version_seq)"))).one()
+        "SELECT (SELECT coalesce(max(id), 0) FROM audit_log), "
+        "(SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM read_cache_version_seq)"))).one()
     version = (int(row[0]), int(row[1]))
     key = (conn.engine.url.database, *key)  # nie Einträge verschiedener Datenbanken verwechseln
     now = time.monotonic()
     hit = _store.get(key)
     if hit and hit[0] == version and now - hit[1] < ttl:
         stats["hits"] += 1
-        return hit[2]
+        return copy.deepcopy(hit[2])
     stats["misses"] += 1
     value = await compute()
     if len(_store) >= _MAX:
         _store.pop(next(iter(_store)))
-    _store[key] = (version, now, value)
+    _store[key] = (version, now, copy.deepcopy(value))
     return value
 
 
@@ -59,7 +61,7 @@ class InvalidateOnWriteMiddleware:
             return
 
         async def wrapped(message: dict[str, Any]) -> None:
-            if message["type"] == "http.response.start":
+            if message["type"] == "http.response.start" and int(message.get("status", 500)) < 400:
                 engine = getattr(scope["app"].state, "engine", None)
                 if engine is not None:
                     try:

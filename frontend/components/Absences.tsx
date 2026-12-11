@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { useFeedback } from "@/components/Feedback";
 import { Alert, Badge, Button, Card, CardHeader, Empty, Field, Input, Select, Skeleton, Textarea } from "@/components/ui";
 import { YearCalendar } from "@/components/YearCalendar";
+import { todayBerlin } from "@/lib/dates";
 import { HttpError } from "@/lib/http";
 
 type Fetcher = <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
@@ -98,7 +99,7 @@ export function MyAbsences({ base, fetcher }: { base: string; fetcher: Fetcher }
     fetcher("POST", `${base}/absences/${a.id}/cancel`).then(() => { toast("Zurückgezogen."); load(); })
       .catch((err: unknown) => toast(err instanceof HttpError ? err.message : "Fehlgeschlagen", "error"));
   };
-  const upcoming = v.absences.filter((a) => a.end_date >= new Date().toISOString().slice(0, 10)).sort((a, b) => a.start_date.localeCompare(b.start_date));
+  const upcoming = v.absences.filter((a) => a.end_date >= todayBerlin()).sort((a, b) => a.start_date.localeCompare(b.start_date));
   const past = v.absences.filter((a) => !upcoming.includes(a)).sort((a, b) => b.start_date.localeCompare(a.start_date)).slice(0, 12);
 
   return (
@@ -144,7 +145,7 @@ export function MyAbsences({ base, fetcher }: { base: string; fetcher: Fetcher }
                     <p className="text-xs text-slate-500">{dLabel(a.start_date)}{a.end_date !== a.start_date && <> – {dLabel(a.end_date)}</>}{a.decision_note && <> · „{a.decision_note}“</>}</p>
                   </div>
                   <Badge tone={STATUS[a.status].tone}>{STATUS[a.status].label}</Badge>
-                  {(a.status === "requested" || (a.status === "approved" && upcoming.includes(a) && a.start_date > new Date().toISOString().slice(0, 10))) && (
+                  {(a.status === "requested" || (a.status === "approved" && upcoming.includes(a) && a.start_date > todayBerlin())) && (
                     <Button onClick={() => void cancel(a)} className="!px-2 !py-1 text-xs">Zurückziehen</Button>
                   )}
                 </li>

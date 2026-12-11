@@ -115,9 +115,27 @@ class Settings(BaseSettings):
     # FinTS/HBCI: registrierte Produkt-ID der Deutschen Kreditwirtschaft (Pflicht für den Produktivbetrieb)
     fints_product_id: str = ""
 
+    # Open Banking / PSD2 für Banken ohne FinTS (N26, Revolut, Wise, Qonto, 2.500+ EU-Banken)
+    openbanking_provider: Literal["enable_banking", "gocardless", "none"] = "enable_banking"
+    enable_banking_app_id: str = ""
+    enable_banking_private_key: SecretStr = SecretStr("")
+    gocardless_secret_id: str = ""
+    gocardless_secret_key: SecretStr = SecretStr("")
+
+    # Sozialversicherungswerte: optionale HTTPS-URL (JSON-Feed oder ITSG/GKV-AG Stammdatendatei-XML)
+    sv_values_url: str = ""
+
     @property
     def ai_configured(self) -> bool:
-        return bool(self.anthropic_api_key.get_secret_value())
+        return self.ai_provider != "none" and bool(self.ollama_url or self.anthropic_api_key.get_secret_value())
+
+    @property
+    def openbanking_configured(self) -> bool:
+        if self.openbanking_provider == "enable_banking":
+            return bool(self.enable_banking_app_id and self.enable_banking_private_key.get_secret_value())
+        if self.openbanking_provider == "gocardless":
+            return bool(self.gocardless_secret_id and self.gocardless_secret_key.get_secret_value())
+        return False
 
 
     @property
@@ -157,8 +175,8 @@ class Settings(BaseSettings):
         if self.app_env == "production":
             if not self.app_origin.startswith("https://"):
                 raise ValueError("In Produktion muss APP_ORIGIN mit https:// beginnen")
-            if self.google_login_configured and not self.auth_allowed_domain:
-                raise ValueError("In Produktion muss AUTH_ALLOWED_DOMAIN gesetzt sein")
+            if (self.google_client_id or self.google_client_secret.get_secret_value()) and not self.auth_allowed_domain:
+                raise ValueError("In Produktion muss AUTH_ALLOWED_DOMAIN gesetzt sein, wenn Google-Anmeldung konfiguriert ist")
         return self
 
     @property

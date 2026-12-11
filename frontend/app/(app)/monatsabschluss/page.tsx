@@ -5,22 +5,29 @@ import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "@/components/Feedback";
 import { Icon } from "@/components/Icon";
 import { Alert, Badge, Button, Card, PageHeader, PageSkeleton, Select } from "@/components/ui";
+import { recentMonthsBerlin } from "@/lib/dates";
 import { api, formatDate, HttpError } from "@/lib/http";
 
 interface Item { key: string; label: string; ok: boolean; required: boolean; hint: string; href: string }
 interface Check { period: string; items: Item[]; locked: boolean; closable: boolean; closed: { closed_by: string; closed_at: string; confirmed: string[] } | null; done: number; total: number }
 
-const label = (p: string) => new Date(`${p}-01T00:00:00`).toLocaleDateString("de-DE", { month: "long", year: "numeric" });
-const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.toISOString().slice(0, 7); };
+const label = (p: string) => new Date(`${p}-01T12:00:00Z`).toLocaleDateString("de-DE", { month: "long", year: "numeric", timeZone: "Europe/Berlin" });
+const lastMonth = () => recentMonthsBerlin(2)[1]!;
 
 export default function MonthClosePage() {
   const [period, setPeriod] = useState(lastMonth());
   const [data, setData] = useState<Check | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { toast, confirm } = useFeedback();
-  const load = useCallback(() => { void api<Check>("GET", `/api/reports/month/${period}`).then(setData); }, [period]);
+  const load = useCallback(() => {
+    setLoadErr(null);
+    void api<Check>("GET", `/api/reports/month/${period}`)
+      .then(setData)
+      .catch((e) => setLoadErr(e instanceof HttpError ? e.message : "Monatsabschluss konnte nicht geladen werden"));
+  }, [period]);
   useEffect(() => { setData(null); load(); }, [load]);
-  const months = Array.from({ length: 13 }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); return d.toISOString().slice(0, 7); });
+  const months = recentMonthsBerlin(13);
 
   const close = async () => {
     if (!data) return;
@@ -37,7 +44,8 @@ export default function MonthClosePage() {
     <>
       <PageHeader title="Monatsabschluss" eyebrow="Finanzen" description="Schritt für Schritt durch den Monat: Bank, Belege, Rechnungen, Lohn und Steuern – danach wird der Monat festgeschrieben."
         actions={<Select aria-label="Monat" value={period} onChange={(e) => setPeriod(e.target.value)} className="!w-48">{months.map((m) => <option key={m} value={m}>{label(m)}</option>)}</Select>} />
-      {!data ? <PageSkeleton stats={0} rows={6} /> : (
+      {loadErr && <Alert>{loadErr}</Alert>}
+      {!data && !loadErr ? <PageSkeleton stats={0} rows={6} /> : data && (
         <div className="grid max-w-3xl gap-4">
           {data.locked && <Alert kind="success">{label(period)} ist festgeschrieben{data.closed ? ` – am ${formatDate(data.closed.closed_at)} von ${data.closed.closed_by}` : ""}.{data.closed?.confirmed.length ? ` Bestätigt offen: ${data.closed.confirmed.join("; ")}` : ""}</Alert>}
           <Card className="!p-0">

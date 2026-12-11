@@ -10,6 +10,7 @@ Alle Anbieter liefern nur Vorschläge; Prüfung und Buchung erfolgen im Code nac
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -55,16 +56,20 @@ def shrink_image(data: bytes, max_side: int = MAX_IMAGE_SIDE) -> bytes:
     return buf.getvalue()
 
 
-def pdf_to_text_and_images(content: bytes, max_pages: int = 3) -> tuple[str, list[bytes]]:
-    """Text aus PDF (für textbasierte PDFs) und PNG-Seitenbilder (für Scans/lokale Bildmodelle)."""
-    text = ""
+def extract_pdf_text(content: bytes, max_pages: int = 20) -> str:
+    """Liest ausschließlich den Text eines PDFs (ohne teures Seiten-Rendering)."""
     try:
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(content))
-        text = "\n".join((p.extract_text() or "") for p in reader.pages[:max_pages]).strip()
+        return "\n".join((p.extract_text() or "") for p in reader.pages[:max_pages]).strip()
     except Exception:
         log.debug("PDF-Text nicht lesbar", exc_info=True)
+        return ""
+
+
+def render_pdf_images(content: bytes, max_pages: int = 3) -> list[bytes]:
+    """Rendert PDF-Seiten als PNG-Bilder (nur für Scans/Bildmodelle)."""
     images: list[bytes] = []
     try:
         import pypdfium2 as pdfium
@@ -79,7 +84,12 @@ def pdf_to_text_and_images(content: bytes, max_pages: int = 3) -> tuple[str, lis
             images.append(buf.getvalue())
     except Exception:
         log.debug("PDF-Seiten nicht renderbar", exc_info=True)
-    return text, images
+    return images
+
+
+def pdf_to_text_and_images(content: bytes, max_pages: int = 3) -> tuple[str, list[bytes]]:
+    """Text aus PDF (für textbasierte PDFs) und PNG-Seitenbilder (für Scans/lokale Bildmodelle)."""
+    return extract_pdf_text(content, max_pages=max_pages), render_pdf_images(content, max_pages=max_pages)
 
 
 class OllamaProvider:
@@ -117,14 +127,16 @@ class OllamaProvider:
         if file is not None:
             data, mime = file
             if mime == "application/pdf":
-                pdf_text, pages = pdf_to_text_and_images(data, max_pages=2)
+                pdf_text = await asyncio.to_thread(extract_pdf_text, data, 2)
                 if len(pdf_text) >= MIN_PDF_TEXT:
-                    # digitales PDF: der Text reicht und ist auf CPU um ein Vielfaches schneller als Seitenbilder
+                    # digitales PDF: der Text reicht und spart das komplette Seiten-Rendering
                     prompt = f"{text}\n\nText des Dokuments:\n{pdf_text[:20000]}"
                 else:
+                    pages = await asyncio.to_thread(render_pdf_images, data, 2)
                     images = [base64.b64encode(p).decode("ascii") for p in pages]
             elif mime in ("image/png", "image/jpeg"):
-                images = [base64.b64encode(shrink_image(data)).decode("ascii")]
+                shrunk = await asyncio.to_thread(shrink_image, data)
+                images = [base64.b64encode(shrunk).decode("ascii")]
         # num_predict begrenzt die Antwortlänge: kleine Modelle können sonst bis zum Timeout weiterschreiben
         options = {"temperature": 0, "num_predict": 768, "repeat_penalty": 1.1}
         body = {"model": self.model, "stream": False, "format": schema, "options": options,

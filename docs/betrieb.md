@@ -40,11 +40,13 @@ Die Container veröffentlichen ihre Ports nur auf `127.0.0.1`; nginx terminiert 
 | `sign.<domain>.de` | alles | `127.0.0.1:8312` (Documenso) |
 
 ```bash
+# 1. Zertifikate zuerst erzeugen (bevor die SSL-vHost-Konfiguration aktiviert wird)
+sudo certbot certonly --standalone -d app.<domain>.de -d portal.<domain>.de -d sign.<domain>.de
+# 2. Danach nginx-Konfiguration einspielen und aktivieren
 sudo cp infra/nginx/openemployed.conf /etc/nginx/sites-available/
 sudo cp infra/nginx/openemployed-headers.conf infra/nginx/openemployed-proxy.conf /etc/nginx/snippets/
 sudo sed -i 's/example.de/<domain>.de/g' /etc/nginx/sites-available/openemployed.conf
 sudo ln -s /etc/nginx/sites-available/openemployed.conf /etc/nginx/sites-enabled/
-sudo certbot certonly --nginx -d app.<domain>.de -d portal.<domain>.de -d sign.<domain>.de
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
@@ -73,8 +75,8 @@ Jede Änderung in der Änderungshistorie der Verfahrensdokumentation vermerken.
 - **Außer-Haus-Kopie** (Pflicht – ein Serverausfall darf keine Daten kosten), z. B. Netcup Storage Box:
 
 ```bash
-# Crontab des Servers: täglich 04:00 Uhr verschlüsselt kopieren
-0 4 * * * rsync -a --delete /opt/openemployed/backups/ u123456@u123456.your-storagebox.de:openemployed/
+# Crontab des Servers: täglich 04:00 Uhr verschlüsselt kopieren (ohne --delete, damit bei leerem lokalen Ordner nichts gelöscht wird)
+0 4 * * * rsync -a /opt/openemployed/backups/ u123456@u123456.your-storagebox.de:openemployed/
 ```
 
 **Wiederherstellungstest (halbjährlich, protokollieren):**
@@ -296,7 +298,7 @@ darauf, dass die Software selbst nie der Engpass ist und sich nach Störungen vo
 - **Server-Timing:** Jede Antwort trägt den Header `Server-Timing: app;dur=…`, sichtbar in den Entwicklertools des Browsers.
   Anfragen über 500 ms landen als Warnung im Log (`docker compose logs backend | grep "langsame Anfrage"`). Postgres
   protokolliert Abfragen über 500 ms.
-- **Schutz vor Hängern:** Für Datenbankabfragen gilt eine Obergrenze von 60 s, Sperren werden nach 15 s abgebrochen,
+- **Schutz vor Hängern:** Für Datenbankabfragen gilt eine Obergrenze von 30 s (Backend-Pool) bzw. 60 s (Postgres-Default), Sperren werden nach 15 s abgebrochen,
   vergessene Transaktionen nach 120 s. Eine freie Verbindung wird höchstens 10 s lang gesucht, danach kommt eine klare
   Fehlermeldung statt endlosen Wartens.
 - **Healthchecks** für alle wichtigen Dienste (Datenbank, Ledger, Backend, Oberfläche, Documenso, Sandbox, Mailpit, Ollama).
@@ -313,4 +315,37 @@ darauf, dass die Software selbst nie der Engpass ist und sich nach Störungen vo
 - Server mit RAID/SSD
 - tägliche Sicherung (Abschnitt Backup) mit regelmäßigem Wiederherstellungstest
 - Archiv-Spiegel auf S3 mit Object Lock (Abschnitt 14)
-- Überwachung der Adresse `/health` von außen (z. B. Uptime Kuma)
+- Überwachung der Adresse `/api/health/live` (bzw. `/api/health`) von außen (z. B. Uptime Kuma)
+
+## 16. Open Banking / PSD2 (N26, Revolut, Wise, Qonto …)
+
+Banken wie **N26, Revolut, Wise, Qonto oder Vivid** bieten kein klassisches FinTS/HBCI. OpenEmployed unterstützt dafür
+parallel zu FinTS und Datei-Import (CAMT.053/MT940/CSV inkl. N26-CSV):
+
+- **Enable Banking (PSD2 / XS2A, empfohlen für Eigenbetrieb):** Kostenlos für eigene Konten unter `enablebanking.com`,
+  deckt N26, Revolut, Qonto, Vivid, Kontist, Finom und über 2.500 europäische Banken ab. In *System & Integrationen →
+  Banking & PSD2* die `ENABLE_BANKING_APP_ID` und den RSA-Privatschlüssel (`ENABLE_BANKING_PRIVATE_KEY`, PEM) hinterlegen.
+  Danach unter *Buchhaltung → Bank → + Open Banking* die Bank suchen und in der Banking-App freigeben (PSD2-Consent gilt
+  90 Tage; OpenEmployed warnt 14 Tage vor Ablauf unter *Zu erledigen*).
+- **GoCardless Bank Account Data (ehem. Nordigen):** Für bestehende GoCardless-Konten (`GOCARDLESS_SECRET_ID`,
+  `GOCARDLESS_SECRET_KEY`).
+- **Wise Direkt-API:** Direkt unter *Buchhaltung → Bank → + Wise API* mit einem Read-Only API-Token verbinden (kein
+  90-Tage-Consent-Ablauf).
+
+## 17. Niederlassungen & Standort-Controlling
+
+Unter **Niederlassungen** (`/niederlassungen`) lassen sich mehrere Betriebsstätten bzw. Filialen innerhalb derselben Firma
+(ein Mandant / gemeinsame Steuernummer & GoBD-Buchführung) anlegen und auswerten. Rechnungen, Belege, Verträge,
+Mitarbeiter, Projekte und Buchungssätze können optional einer Niederlassung zugeordnet werden. Die Standort-Analyse und die
+Standort-BWA (*Auswertungen*) zeigen Umsatz, Kosten, Personalaufwand, Ergebnis, Marge, MRR und Top-Kunden pro Niederlassung.
+
+## 18. Automatische Sozialversicherungswerte & Krankenkassen
+
+Die Rechengrößen der Sozialversicherung (BBG RV/KV, Beitragssätze, durchschnittlicher Zusatzbeitrag, Mindestlohn,
+Minijob-/Midijob-Grenze) sowie Krankenkassen-Zusatzbeiträge liegen in der Datenbank (`sv_parameters`,
+`health_insurer_rates`, Basiswerte 2026 & 2027 vorbefüllt) und werden ohne Software-Update aktualisiert:
+
+- Unter *Mitarbeiter & Lohn → SV-Werte & Kassen* können ein eigener HTTPS-JSON-Feed oder die amtliche **ITSG / GKV-AG
+  Stammdatendatei (§ 98a SGB IV, XML)** per URL (`SV_VALUES_URL`) oder Datei-Upload eingespielt werden.
+- Der automatische Hintergrund-Job `sv_values` prüft wöchentlich die konfigurierte Quelle (mit strengen Plausibilitätsgrenzen
+  und SHA-256-Nachweis) sowie die BMF-Übersicht auf neu veröffentlichte Lohnsteuer-Programmablaufpläne (PAP).

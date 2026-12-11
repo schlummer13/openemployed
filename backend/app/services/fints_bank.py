@@ -7,13 +7,20 @@ manuelle TAN-Eingabe. Für den Produktivbetrieb verlangt die Kreditwirtschaft ei
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
+import json
 import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
 
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.services.archive_sync import decrypt, encrypt
 from app.services.bank import BankError
 from app.services.bank_formats import _from_mt940
 
@@ -128,6 +135,73 @@ def proceed(token: str, tan: str, factory: ClientFactory = _default_factory) -> 
         raise
     except Exception as exc:
         raise BankError(f"TAN-Freigabe fehlgeschlagen: {exc}") from exc
+
+
+def _serialize_pending(p: _Pending) -> str:
+    params = dict(p.params)
+    for k in ("start", "end"):
+        if isinstance(params.get(k), dt.date):
+            params[k] = params[k].isoformat()
+    payload = {
+        "params": json.dumps(params),
+        "client_data": base64.b64encode(p.client_data).decode("ascii"),
+        "dialog_data": base64.b64encode(p.dialog_data).decode("ascii"),
+        "tan_data": base64.b64encode(p.tan_data).decode("ascii"),
+        "stage": p.stage,
+    }
+    return encrypt(payload)
+
+
+def _deserialize_pending(enc: str) -> _Pending:
+    raw = decrypt(enc)
+    params = dict(json.loads(raw["params"]))
+    for k in ("start", "end"):
+        if isinstance(params.get(k), str):
+            params[k] = dt.date.fromisoformat(params[k])
+    return _Pending(
+        params=params,
+        client_data=base64.b64decode(raw["client_data"]),
+        dialog_data=base64.b64decode(raw["dialog_data"]),
+        tan_data=base64.b64decode(raw["tan_data"]),
+        stage=str(raw["stage"]),
+    )
+
+
+async def store_pending_db(
+    conn: AsyncConnection, *, token: str, tenant_id: UUID, user_id: UUID, connection_id: UUID
+) -> None:
+    """Verschiebt einen laufenden TAN-Dialog verschlüsselt in PostgreSQL (damit Multi-Worker funktioniert)."""
+    pending = _PENDING.pop(token, None)
+    if pending is None:
+        return
+    await conn.execute(text("DELETE FROM fints_pending_dialogs WHERE expires_at < now()"))
+    exp = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=TTL_SECONDS)
+    await conn.execute(
+        text(
+            "INSERT INTO fints_pending_dialogs (token, tenant_id, user_id, connection_id, payload_enc, expires_at) "
+            "VALUES (:tok, :t, :u, :cid, :enc, :exp)"
+        ),
+        {"tok": token, "t": tenant_id, "u": user_id, "cid": connection_id, "enc": _serialize_pending(pending), "exp": exp},
+    )
+
+
+async def pop_pending_db(
+    conn: AsyncConnection, *, token: str, tenant_id: UUID, user_id: UUID
+) -> UUID | None:
+    """Lädt einen verschlüsselten TAN-Dialog aus PostgreSQL in den Prozess-Speicher und gibt die connection_id zurück."""
+    row = (
+        await conn.execute(
+            text(
+                "DELETE FROM fints_pending_dialogs WHERE token = :tok AND tenant_id = :t AND user_id = :u "
+                "AND expires_at > now() RETURNING connection_id, payload_enc"
+            ),
+            {"tok": token, "t": tenant_id, "u": user_id},
+        )
+    ).mappings().one_or_none()
+    if row is None:
+        return None
+    _PENDING[token] = _deserialize_pending(str(row["payload_enc"]))
+    return UUID(str(row["connection_id"]))
 
 
 def default_range(today: dt.date, days: int = 30) -> tuple[dt.date, dt.date]:

@@ -39,6 +39,8 @@ def calculate(start: dt.datetime, end: dt.datetime, *, km: Decimal = Decimal(0),
               dinners: int = 0, other: Decimal = Decimal(0)) -> TravelResult:
     if end <= start:
         raise TravelError("Ende der Reise liegt vor dem Beginn")
+    if km < 0 or other < 0 or breakfasts < 0 or lunches < 0 or dinners < 0:
+        raise TravelError("Negative Angaben sind nicht zulässig")
     days = (end.date() - start.date()).days + 1
     if days == 1:
         gross = PARTIAL_DAY if (end - start) > dt.timedelta(hours=8) else Decimal("0.00")
@@ -47,5 +49,5 @@ def calculate(start: dt.datetime, end: dt.datetime, *, km: Decimal = Decimal(0),
     cuts = breakfasts * BREAKFAST_CUT + (lunches + dinners) * MEAL_CUT
     meals = max(Decimal("0.00"), gross - cuts)
     km_amount = (km * KM_RATE).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    other = other.quantize(Decimal("0.01"))
+    other = other.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return TravelResult(days, gross, min(cuts, gross), meals, km_amount, other, meals + km_amount + other)

@@ -9,6 +9,25 @@ export function todayBerlin(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin" }).format(new Date());
 }
 
+/** Aktueller Monat ("JJJJ-MM") in Europe/Berlin – ohne UTC-Versatz um Mitternacht. */
+export function currentMonthBerlin(): string {
+  return todayBerlin().slice(0, 7);
+}
+
+/** Liste der letzten ``count`` Monate ("JJJJ-MM") ab dem aktuellen Monat in Europe/Berlin (optional inkl. Folgemonat). */
+export function recentMonthsBerlin(count = 18, opts?: { offset?: number }): string[] {
+  const [y0, m0] = todayBerlin().slice(0, 7).split("-").map(Number);
+  const startOffset = opts?.offset ?? 0;
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const total = (y0 ?? 2026) * 12 + ((m0 ?? 1) - 1) + startOffset - i;
+    const y = Math.floor(total / 12);
+    const m = ((total % 12) + 12) % 12 + 1;
+    out.push(`${y}-${String(m).padStart(2, "0")}`);
+  }
+  return out;
+}
+
 export function daysFromToday(iso: string, today: string = todayBerlin()): number {
   return dayNumber(iso) - dayNumber(today);
 }

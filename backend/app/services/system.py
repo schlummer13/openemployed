@@ -9,9 +9,10 @@ from typing import Any
 from app import __version__
 
 BACKUP_DIR = Path("/backups")
+TRIGGER_DIR = Path("/backup-trigger")
 
 
-def backups(base: Path = BACKUP_DIR) -> dict[str, Any]:
+def backups(base: Path = BACKUP_DIR, trigger_dir: Path = TRIGGER_DIR) -> dict[str, Any]:
     if not base.exists():
         return {"available": False, "files": [], "last_success": None, "last_failure": None, "requested": False}
 
@@ -26,14 +27,16 @@ def backups(base: Path = BACKUP_DIR) -> dict[str, Any]:
             sha = f.with_name(f.name + ".sha256")
             files.append({"kind": kind, "name": f.name, "size": st.st_size, "created": dt.datetime.fromtimestamp(st.st_mtime, dt.UTC),
                           "verified": sha.exists()})
+    requested = (trigger_dir / ".request").exists() or (base / ".request").exists()
     return {"available": True, "files": sorted(files, key=lambda x: x["created"], reverse=True)[:40], "last_success": read("last_success"),
-            "last_failure": read("last_failure"), "requested": (base / ".request").exists()}
+            "last_failure": read("last_failure"), "requested": requested}
 
 
-def request_backup(base: Path = BACKUP_DIR) -> None:
-    if not base.exists():
+def request_backup(base: Path = BACKUP_DIR, trigger_dir: Path = TRIGGER_DIR) -> None:
+    target = trigger_dir if trigger_dir.exists() else base
+    if not target.exists():
         raise FileNotFoundError("Sicherungsverzeichnis nicht eingebunden")
-    (base / ".request").write_text(dt.datetime.now(dt.UTC).isoformat())
+    (target / ".request").write_text(dt.datetime.now(dt.UTC).isoformat())
 
 
 def backup_file(name: str, base: Path = BACKUP_DIR) -> Path:

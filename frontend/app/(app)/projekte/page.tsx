@@ -43,7 +43,7 @@ export default function ProjectsPage() {
     void api<Board>("GET", `/api/projects/${active}/board`).then(setBoard).catch(() => setBoard(null));
   }, [active]);
   useEffect(() => { void loadProjects(); }, [loadProjects]);
-  useEffect(() => { void api<{ shareholders: Person[] }>("GET", "/api/team").then((t) => setPeople(t.shareholders)); }, []);
+  useEffect(() => { void api<{ shareholders: Person[] }>("GET", "/api/team/directory").then((t) => setPeople(t.shareholders)).catch(() => undefined); }, []);
   useEffect(loadBoard, [loadBoard]);
 
   // Suche über alle Projekte und Aufgaben (serverseitig, leicht verzögert)

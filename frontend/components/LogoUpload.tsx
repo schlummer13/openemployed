@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Alert, Button, Card } from "@/components/ui";
+import { api, upload as uploadFile } from "@/lib/http";
 
 export function LogoUpload() {
   const [version, setVersion] = useState(0);
@@ -19,13 +20,7 @@ export function LogoUpload() {
     setBusy(true);
     setError(null);
     try {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/company-profile/logo", { method: "POST", body: form });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { detail?: string };
-        throw new Error(body.detail ?? `Fehler ${res.status}`);
-      }
+      await uploadFile("/api/company-profile/logo", file);
       setVersion((v) => v + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Upload fehlgeschlagen");
@@ -36,9 +31,15 @@ export function LogoUpload() {
 
   async function remove() {
     setBusy(true);
-    await fetch("/api/company-profile/logo", { method: "DELETE" });
-    setBusy(false);
-    setVersion((v) => v + 1);
+    setError(null);
+    try {
+      await api("DELETE", "/api/company-profile/logo");
+      setVersion((v) => v + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Entfernen fehlgeschlagen");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

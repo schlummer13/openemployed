@@ -198,9 +198,11 @@ def entitlement(year: int, annual: D, *, entry: dt.date, exit_: dt.date | None, 
     if end < start:
         return {"days": D(0), "rule": "nicht beschäftigt", "months": 0}
     months = full_months(start, end)
-    waiting_until = entry + dt.timedelta(days=183)
+    waiting_until = _add_months(entry, 6)
     if entry > year_start and entry.year == year and (entry.month, entry.day) > (6, 30):
         days, rule = _round(annual * months / 12), f"Eintritt nach dem 30.6.: {months}/12 des Jahresurlaubs (§ 5 Abs. 1a BUrlG)"
+    elif exit_ and exit_.year == year and exit_ < waiting_until:
+        days, rule = _round(annual * months / 12), f"Austritt vor Ablauf der Wartezeit: {months}/12 des Jahresurlaubs (§ 5 Abs. 1b BUrlG)"
     elif exit_ and exit_.year == year and (exit_.month, exit_.day) <= (6, 30):
         days, rule = _round(annual * months / 12), f"Austritt bis 30.6.: {months}/12 des Jahresurlaubs (§ 5 Abs. 1c BUrlG)"
     elif exit_ and exit_.year == year and waiting_until <= exit_:

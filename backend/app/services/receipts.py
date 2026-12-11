@@ -207,7 +207,7 @@ async def get_file(conn: AsyncConnection, tenant_id: UUID, file_id: UUID) -> Row
 # ───────────────────────── Belege ─────────────────────────
 
 RECEIPT_COLUMNS = (
-    "r.id, r.status, r.kind, r.supplier_id, s.name AS supplier_name, r.file_id, r.receipt_date, r.service_date, "
+    "r.id, r.status, r.kind, r.supplier_id, s.name AS supplier_name, r.branch_id, r.file_id, r.receipt_date, r.service_date, "
     "r.invoice_number, r.description, r.category, r.tax_case, r.net_amount, r.tax_amount, r.gross_amount, "
     "r.rc_tax_amount, r.input_tax_amount, r.expense_amount, r.deductible_amount, r.paid_on, r.reverses_id, "
     "r.reversed_by, r.reversal_reason, r.ledger_hash, r.booked_at, r.booked_by, r.created_at, r.vat_period, r.expense_account, "
@@ -313,9 +313,12 @@ async def get_receipt(conn: AsyncConnection, tenant_id: UUID, receipt_id: UUID, 
     return _with_account(r | review_state(r, usual), chart, names)
 
 
-def _amounts(data: dict[str, Any]) -> dict[str, Any]:
+def _amounts(data: dict[str, Any], *, small_business: bool = False) -> dict[str, Any]:
     try:
-        a = compute_expense(data["tax_case"], Decimal(data["net_amount"]), Decimal(data["tax_amount"]), data["category"])
+        a = compute_expense(
+            data["tax_case"], Decimal(data["net_amount"]), Decimal(data["tax_amount"]), data["category"],
+            small_business=small_business,
+        )
     except (ExpenseError, ValueError) as exc:
         raise ReceiptError(str(exc)) from exc
     return {"net_amount": a.net, "tax_amount": a.tax, "gross_amount": a.gross, "rc_tax_amount": a.rc_tax,
@@ -337,24 +340,41 @@ async def _check_duplicate_number(conn: AsyncConnection, tenant_id: UUID, data: 
 
 async def save_draft(conn: AsyncConnection, tenant_id: UUID, data: dict[str, Any], actor: str,
                      receipt_id: UUID | None = None) -> dict[str, Any]:
+    from app.services.branches import verify_branch
+
     supplier = await get_supplier(conn, tenant_id, data["supplier_id"])
+    await verify_branch(conn, tenant_id, data.get("branch_id"))
     if data.get("file_id"):
         await get_file(conn, tenant_id, data["file_id"])
     remember = bool(data.pop("remember_rule", False))
-    data = {**data, "expense_account": data.get("expense_account") or None}
+    data = {**data, "branch_id": data.get("branch_id"), "expense_account": data.get("expense_account") or None}
     if data["expense_account"] is None and supplier["default_account"] and not supplier["needs_review"]:
         data["expense_account"] = supplier["default_account"]
     await _check_account(conn, tenant_id, data["expense_account"])
-    amounts = _amounts(data)
+    import datetime as dt
+
+    from app.services.masterdata import current_company_profile
+
+    rdate = data["receipt_date"]
+    if isinstance(rdate, str):
+        rdate = dt.date.fromisoformat(rdate)
+    profile = await current_company_profile(conn, tenant_id, rdate)
+    if profile is None:
+        # Falls Beleg vor dem ersten valid_from liegt: jüngstes Firmenprofil heranziehen
+        profile = (await conn.execute(
+            text("SELECT small_business FROM company_profiles WHERE tenant_id = :t ORDER BY valid_from DESC LIMIT 1"),
+            {"t": tenant_id},
+        )).mappings().one_or_none()
+    amounts = _amounts(data, small_business=bool(profile and profile.get("small_business")))
     warnings = amounts.pop("warnings")
     await _check_duplicate_number(conn, tenant_id, data, receipt_id)
     params = {**data, **amounts, "t": tenant_id, "actor": actor}
     if receipt_id is None:
         receipt_id = await conn.scalar(text(
-            "INSERT INTO receipts (tenant_id, supplier_id, file_id, receipt_date, service_date, invoice_number, description, "
+            "INSERT INTO receipts (tenant_id, supplier_id, branch_id, file_id, receipt_date, service_date, invoice_number, description, "
             "category, tax_case, net_amount, tax_amount, gross_amount, rc_tax_amount, input_tax_amount, expense_amount, "
-            "deductible_amount, paid_on, expense_account, created_by) VALUES (:t, :supplier_id, :file_id, :receipt_date, :service_date, "
-            ":invoice_number, :description, :category, :tax_case, :net_amount, :tax_amount, :gross_amount, :rc_tax_amount, "
+            "deductible_amount, paid_on, expense_account, created_by) VALUES (:t, :supplier_id, :branch_id, :file_id, :receipt_date, "
+            ":service_date, :invoice_number, :description, :category, :tax_case, :net_amount, :tax_amount, :gross_amount, :rc_tax_amount, "
             ":input_tax_amount, :expense_amount, :deductible_amount, :paid_on, :expense_account, :actor) RETURNING id"), params)
         action = "receipt.draft_created"
     else:
@@ -362,7 +382,7 @@ async def save_draft(conn: AsyncConnection, tenant_id: UUID, data: dict[str, Any
         if current["status"] != "draft":
             raise ReceiptStateError("Gebuchte Belege können nicht geändert werden – nur storniert")
         await conn.execute(text(
-            "UPDATE receipts SET supplier_id = :supplier_id, file_id = :file_id, receipt_date = :receipt_date, "
+            "UPDATE receipts SET supplier_id = :supplier_id, branch_id = :branch_id, file_id = :file_id, receipt_date = :receipt_date, "
             "service_date = :service_date, invoice_number = :invoice_number, description = :description, "
             "category = :category, tax_case = :tax_case, net_amount = :net_amount, tax_amount = :tax_amount, "
             "gross_amount = :gross_amount, rc_tax_amount = :rc_tax_amount, input_tax_amount = :input_tax_amount, "

@@ -385,13 +385,16 @@ def _map_account(chart: str, number: str, length: int) -> tuple[str, str | None]
     """Personenkonten (Debitoren/Kreditoren) → Sammelkonto; Rückgabe (Konto, Hinweis)."""
     from app.services.accounting import acc
 
-    digits = number.lstrip("0") or "0"
-    if len(number) > length or int(digits) >= 10 ** length:
-        n = int(digits)
+    clean = number.strip()
+    if not clean.isdigit():
+        raise ValueError(f"Ungültige Kontonummer '{number}'")
+    digits = clean.lstrip("0") or "0"
+    n = int(digits)
+    if len(clean) > length or n >= 10 ** length:
         if 10 ** length <= n < 7 * 10 ** length:
-            return acc(chart, "receivables"), f"Debitor {number}"
-        return acc(chart, "payables"), f"Kreditor {number}"
-    return number.zfill(length)[-4:], None
+            return acc(chart, "receivables"), f"Debitor {clean}"
+        return acc(chart, "payables"), f"Kreditor {clean}"
+    return clean.zfill(length)[-4:], None
 
 
 async def import_datev(conn: AsyncConnection, ledger: Any, tenant_id: UUID, content: bytes, filename: str | None, actor: str, *,
@@ -404,8 +407,12 @@ async def import_datev(conn: AsyncConnection, ledger: Any, tenant_id: UUID, cont
                  ROLES["revenue_7"][0 if chart == "SKR03" else 1]: ("output", D("7"))}
     prepared: list[dict[str, Any]] = []
     for r in rows:
-        acc_a, note_a = _map_account(chart, r["account"], meta["account_length"])
-        acc_b, note_b = _map_account(chart, r["contra"], meta["account_length"])
+        try:
+            acc_a, note_a = _map_account(chart, r["account"], meta["account_length"])
+            acc_b, note_b = _map_account(chart, r["contra"], meta["account_length"])
+        except ValueError as exc:
+            errors.append(f"Zeile {r['line']}: {exc}")
+            continue
         debit_acc, credit_acc = (acc_a, acc_b) if r["debit_side"] else (acc_b, acc_a)
         gross = r["amount"]
         tax = BU_TAX.get(r["bu"][-1:]) if r["bu"] else None

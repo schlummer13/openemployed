@@ -1,29 +1,23 @@
 """Sandbox für Python-Schritte der Workflows.
 
-Isolation: eigener Container ohne Netzwerkzugang nach außen (internes Docker-Netz), schreibgeschütztes Dateisystem,
-unprivilegierter Benutzer; jeder Schritt läuft in einem neuen Prozess mit CPU-, Speicher-, Datei- und Zeitlimit.
-Zugriff nur mit gemeinsamem Token aus dem Backend.
+Isolation: eigener Container mit schreibgeschütztem Dateisystem, unprivilegiertem Benutzer und dediziertem Egress-Netz
+(interne/nicht-öffentliche Netze blockt runner.py per PEP-578-Audit-Hook); jeder Schritt läuft in einem neuen Prozess
+mit CPU-, Speicher-, Datei- und Zeitlimit. Zugriff nur mit eigenem SANDBOX_TOKEN aus dem Backend.
 """
 
 import hmac
 import json
 import os
-import resource
 import subprocess
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-TOKEN = os.environ.get("SANDBOX_TOKEN", "")
+TOKEN = os.environ.pop("SANDBOX_TOKEN", "")
 MAX_BODY = 256 * 1024
 WALL_SECONDS = 20
-
-
-def _limits() -> None:
-    resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
-    resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024, 256 * 1024 * 1024))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
-    resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+MAX_CONCURRENT = 2
+_SEM = threading.BoundedSemaphore(MAX_CONCURRENT)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -41,19 +35,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if self.path != "/run" or not TOKEN or not hmac.compare_digest(self.headers.get("X-Sandbox-Token", ""), TOKEN):
             return self._send(403, {"ok": False, "error": "verboten"})
-        length = int(self.headers.get("Content-Length", "0"))
-        if length > MAX_BODY:
-            return self._send(413, {"ok": False, "error": "Eingabe zu groß"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._send(400, {"ok": False, "error": "Ungültiges Content-Length"})
+        if length < 0 or length > MAX_BODY:
+            return self._send(413, {"ok": False, "error": "Eingabe zu groß oder ungültig"})
         body = self.rfile.read(length)
+        if not _SEM.acquire(timeout=10):
+            return self._send(503, {"ok": False, "error": "Sandbox ausgelastet – bitte kurz warten"})
         try:
             proc = subprocess.run([sys.executable, "-I", "/app/runner.py"], input=body, capture_output=True, timeout=WALL_SECONDS,
-                                  preexec_fn=_limits, env={}, cwd="/tmp", check=False)  # noqa: S603, PLW1509
+                                  env={}, cwd="/tmp", check=False)  # noqa: S603 – isolierter Runner setzt rlimits selbst
         except subprocess.TimeoutExpired:
             return self._send(200, {"ok": False, "error": f"Zeitlimit von {WALL_SECONDS} Sekunden überschritten"})
+        finally:
+            _SEM.release()
         try:
             if not proc.stdout.strip():
                 raise json.JSONDecodeError("leer", "", 0)
-            self._send(200, json.loads(proc.stdout[-300_000:]))
+            self._send(200, json.loads(proc.stdout.decode("utf-8", errors="replace")))
         except json.JSONDecodeError:
             msg = "CPU-Limit (5 s) oder Speicherlimit überschritten" if proc.returncode < 0 else (proc.stderr.decode(errors="replace")[-1000:] or "Fehler")
             self._send(200, {"ok": False, "error": msg})

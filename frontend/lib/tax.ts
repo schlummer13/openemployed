@@ -14,6 +14,27 @@ export interface MonthRow {
 
 export interface Overview {
   year: number;
+  legal_form: string;
+  small_business: boolean;
+  accounting_method: "bilanz" | "euer";
+  vat_cash_accounting: boolean;
+  kleinunternehmer: {
+    prev_year_revenue: string;
+    current_year_revenue: string;
+    prev_limit: string;
+    current_limit: string;
+    prev_exceeded: boolean;
+    current_exceeded: boolean;
+    exceeded: boolean;
+    warning: boolean;
+    message: string | null;
+  };
+  euer: {
+    cash_in: string;
+    cash_out: string;
+    cash_out_deductible: string;
+    profit: string;
+  };
   months: MonthRow[];
   totals: Omit<MonthRow, "month">;
   income_tax: {
@@ -21,9 +42,14 @@ export interface Overview {
     taxable_income: string;
     kst_rate: string;
     kst: string;
+    est: string;
     solz: string;
     gewst_base: string;
     gewst: string;
+    gewst_credit: string;
+    gewst_allowance: string;
+    tax_regime: "corp" | "sole_trade" | "freelancer" | "gbr";
+    tax_basis?: "euer" | "accrual";
     total: string;
     profit_after_tax: string;
     ug_reserve: string;
@@ -51,6 +77,9 @@ export interface VatReturn {
   payable: string;
   locked: boolean;
   closable: boolean;
+  small_business?: boolean;
+  small_business_note?: string | null;
+  vat_cash_accounting?: boolean;
 }
 
 export interface Deadline {
@@ -66,6 +95,8 @@ export interface Deadline {
 export interface Calendar {
   filing: "monthly" | "quarterly";
   extension: boolean;
+  legal_form?: string;
+  small_business?: boolean;
   deadlines: Deadline[];
 }
 

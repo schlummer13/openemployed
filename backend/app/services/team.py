@@ -18,32 +18,52 @@ from app.services.masterdata import ConflictError, NotFoundError
 D = Decimal
 
 
+async def list_directory(conn: AsyncConnection, tenant_id: UUID) -> list[dict[str, Any]]:
+    """Öffentliche Namensliste für Zuordnungen (Kanban, Zeiten, Vertrieb) ohne Steuer-ID, IBAN oder Gehälter."""
+    rows = (await conn.execute(text(
+        "SELECT id, name, role_title, color, photo IS NOT NULL AS has_photo FROM shareholders WHERE tenant_id = :t ORDER BY name"),
+        {"t": tenant_id})).mappings().all()
+    return [dict(r) for r in rows]
+
+
 async def list_shareholders(conn: AsyncConnection, tenant_id: UUID, on: dt.date) -> list[dict[str, Any]]:
     rows = (await conn.execute(text(
         "SELECT id, name, email, share_percent, is_managing_director, phone, birth_date, street, postal_code, city, tax_id, "
         "social_security_number, iban, role_title, joined_on, color, photo IS NOT NULL AS has_photo, updated_at "
         "FROM shareholders WHERE tenant_id = :t ORDER BY name"),
         {"t": tenant_id})).mappings().all()
+    if not rows:
+        return []
+    ids = [r["id"] for r in rows]
+    all_comps = (await conn.execute(text(
+        "SELECT shareholder_id, valid_from, gross_month, salaries_per_year, sv_status, tax_class, church_tax, childless "
+        "FROM md_compensations WHERE shareholder_id = ANY(:ids) ORDER BY valid_from"), {"ids": ids})).mappings().all()
+    all_profs = (await conn.execute(text(
+        f"SELECT shareholder_id, valid_from, {', '.join(PROFILE_FIELDS)} FROM md_tax_profiles "
+        "WHERE shareholder_id = ANY(:ids) AND valid_from <= :on ORDER BY valid_from DESC"), {"ids": ids, "on": on})).mappings().all()
+    comps_by: dict[UUID, list[dict[str, Any]]] = {}
+    for c in all_comps:
+        comps_by.setdefault(c["shareholder_id"], []).append({k: v for k, v in c.items() if k != "shareholder_id"})
+    prof_by: dict[UUID, dict[str, Any]] = {}
+    for p in all_profs:
+        if p["shareholder_id"] not in prof_by:
+            prof_by[p["shareholder_id"]] = {k: v for k, v in p.items() if k != "shareholder_id"}
     out = []
     for r in rows:
-        comp = (await conn.execute(text(
-            "SELECT valid_from, gross_month, salaries_per_year, sv_status, tax_class, church_tax, childless FROM md_compensations "
-            "WHERE shareholder_id = :s AND valid_from <= :on ORDER BY valid_from DESC LIMIT 1"),
-            {"s": r["id"], "on": on})).mappings().one_or_none()
-        upcoming = (await conn.execute(text(
-            "SELECT valid_from, gross_month FROM md_compensations WHERE shareholder_id = :s AND valid_from > :on ORDER BY valid_from"),
-            {"s": r["id"], "on": on})).mappings().all()
+        sid = r["id"]
+        c_list = comps_by.get(sid, [])
+        past = [c for c in c_list if c["valid_from"] <= on]
+        future = [c for c in c_list if c["valid_from"] > on]
+        comp = past[-1] if past else None
+        upcoming = [{"valid_from": c["valid_from"], "gross_month": c["gross_month"]} for c in future]
         planned = False
-        if comp is None and upcoming:
-            # noch kein gültiges Gehalt → nächstes geplantes Gehalt durchrechnen (für die Planung)
-            comp = (await conn.execute(text(
-                "SELECT valid_from, gross_month, salaries_per_year, sv_status, tax_class, church_tax, childless FROM md_compensations "
-                "WHERE shareholder_id = :s AND valid_from > :on ORDER BY valid_from LIMIT 1"), {"s": r["id"], "on": on})).mappings().one()
+        if comp is None and future:
+            comp = future[0]
             planned = True
             upcoming = upcoming[1:]
-        item = dict(r) | {"compensation": dict(comp) if comp else None, "upcoming": [dict(u) for u in upcoming],
+        item = dict(r) | {"compensation": dict(comp) if comp else None, "upcoming": upcoming,
                           "share_percent": D(r["share_percent"]).quantize(D("0.01")), "planned": planned}
-        prof = await tax_profile(conn, r["id"], on)
+        prof = prof_by.get(sid)
         item["tax_profile"] = prof
         if comp:
             s = salary(comp["gross_month"], salaries_per_year=comp["salaries_per_year"], sv_status=comp["sv_status"],

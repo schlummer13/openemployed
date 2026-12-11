@@ -68,8 +68,12 @@ def _rate(value: str) -> str:
 
 def _party(parent: etree._Element, tag: str, *, name: str, street: str, postal_code: str, city: str,
            country: str, email: str | None, vat_id: str | None = None, tax_number: str | None = None,
-           legal_registration: str | None = None) -> None:
+           legal_registration: str | None = None, seller_id: str | None = None) -> None:
     party = _el(parent, tag)
+    if seller_id:
+        # BT-29: Verkäuferkennung – erfüllt EN-16931 BR-CO-26 für Einzelunternehmer/Freiberufler/Kleinunternehmer
+        # ohne Handelsregisternummer (BT-30) und ohne USt-IdNr (BT-31)
+        _el(party, "ram:ID", seller_id)
     _el(party, "ram:Name", name)
     if legal_registration:
         # BT-30: Handelsregisternummer – erfüllt BR-CO-26, wenn keine USt-IdNr vorhanden ist
@@ -114,11 +118,14 @@ def build_cii(number: str, snapshot: dict[str, Any]) -> bytes:
     for note in notes:
         included = _el(doc, "ram:IncludedNote")
         _el(included, "ram:Content", note)
-    # Pflichtangaben nach § 35a GmbHG als Hinweis mit Code REG
+    # Pflichtangaben (z. B. § 35a GmbHG bei UG/GmbH, Inhaber/Gesellschafter bei Einzelunternehmen/Freiberufler/GbR)
+    from app.domain.legal_forms import director_label
+
     registration = [seller["legal_name"], f"{seller['street']}, {seller['postal_code']} {seller['city']}"]
     if seller.get("register_court"):
         registration.append(f"{seller['register_court']} {seller.get('register_number') or ''}".strip())
-    registration.append("Geschäftsführer: " + ", ".join(seller["managing_directors"]))
+    if seller.get("managing_directors"):
+        registration.append(f"{director_label(seller.get('legal_form'))}: " + ", ".join(seller["managing_directors"]))
     reg_note = _el(doc, "ram:IncludedNote")
     _el(reg_note, "ram:Content", " · ".join(registration))
     _el(reg_note, "ram:SubjectCode", "REG")
@@ -146,11 +153,14 @@ def build_cii(number: str, snapshot: dict[str, Any]) -> bytes:
     agreement = _el(transaction, "ram:ApplicableHeaderTradeAgreement")
     if buyer.get("buyer_reference"):
         _el(agreement, "ram:BuyerReference", buyer["buyer_reference"])
+    seller_vat = None if only_outside else seller.get("vat_id")
+    seller_reg = " ".join(p for p in (seller.get("register_number"), seller.get("register_court")) if p) or None
+    # BR-CO-26: Verkäufer braucht BT-29 (ID), BT-30 (HRB) oder BT-31 (USt-IdNr). Ohne HRB & USt-IdNr → BT-29 setzen.
+    seller_bt29 = None if (seller_vat or seller_reg) else (seller.get("tax_number") or seller.get("email") or seller["legal_name"])
     _party(agreement, "ram:SellerTradeParty", name=seller["legal_name"], street=seller["street"],
            postal_code=seller["postal_code"], city=seller["city"], country=seller["country_code"],
-           email=seller.get("email"), vat_id=None if only_outside else seller.get("vat_id"), tax_number=seller.get("tax_number"),
-           legal_registration=" ".join(p for p in (seller.get("register_number"), seller.get("register_court")) if p)
-           or None)
+           email=seller.get("email"), vat_id=seller_vat, tax_number=seller.get("tax_number"),
+           legal_registration=seller_reg, seller_id=seller_bt29)
     _party(agreement, "ram:BuyerTradeParty", name=buyer["name"], street=buyer["street"],
            postal_code=buyer["postal_code"], city=buyer["city"], country=buyer["country_code"],
            email=buyer.get("email"), vat_id=None if only_outside else buyer.get("vat_id"))
@@ -182,6 +192,8 @@ def build_cii(number: str, snapshot: dict[str, Any]) -> bytes:
             _el(tax, "ram:ExemptionReason", group["exemption_reason"])
         _el(tax, "ram:BasisAmount", _amount(group["taxable_amount"], sign))
         _el(tax, "ram:CategoryCode", group["category"])
+        if group.get("vatex"):
+            _el(tax, "ram:ExemptionReasonCode", group["vatex"])
         if group["category"] != "O":  # BR-O-10
             _el(tax, "ram:RateApplicablePercent", _rate(group["rate"]))
     if period.get("from") and period.get("to"):

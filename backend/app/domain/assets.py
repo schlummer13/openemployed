@@ -104,7 +104,12 @@ def suggest_method(cost: Decimal, asset_class: str) -> str:
     return "linear"
 
 
+VALID_METHODS = frozenset({"linear", "digital_full", "pool", "gwg"})
+
+
 def validate(method: str, cost: Decimal) -> None:
+    if method not in VALID_METHODS:
+        raise AssetError(f"Unbekannte Abschreibungsmethode: {method}")
     if method == "pool" and not (POOL_MIN < cost <= POOL_MAX):
         raise AssetError("Sammelposten nur für Anschaffungskosten über 250 € bis 1.000 € netto (§ 6 Abs. 2a EStG)")
     if method == "gwg" and cost > GWG_MAX:

@@ -11,15 +11,19 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.money import MoneyOut, StrictDecimal
+from app.domain.legal_forms import AccountingMethod, LegalFormName, director_label, is_corporation
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _PLZ_RE = re.compile(r"^[0-9]{5}$")
 _VAT_RE = re.compile(r"^DE[0-9]{9}$")
 
-LegalForm = Literal["UG (haftungsbeschränkt)", "GmbH"]
+LegalForm = LegalFormName
 CustomerType = Literal["b2b", "b2c"]
 UnitCode = Literal["C62", "HUR", "MIN", "DAY", "WEE", "MON", "ANN", "LS", "KMT"]
-OutTaxCase = Literal["OUT_DE_19", "OUT_DE_7", "OUT_EU_B2B_SERVICE", "OUT_EU_B2B_GOODS", "OUT_DRITTLAND_SERVICE"]
+OutTaxCase = Literal[
+    "OUT_DE_19", "OUT_DE_7", "OUT_KLEINUNTERNEHMER",
+    "OUT_EU_B2B_SERVICE", "OUT_EU_B2B_GOODS", "OUT_DRITTLAND_SERVICE",
+]
 Billing = Literal["one_time", "monthly", "yearly", "hourly"]
 
 
@@ -61,6 +65,9 @@ class CompanyProfileIn(In):
     email: str | None = None
     phone: str | None = Field(default=None, max_length=50)
     website: str | None = Field(default=None, max_length=200)
+    small_business: bool = False
+    accounting_method: AccountingMethod | None = None
+    vat_cash_accounting: bool = False
 
     _empty_to_none = field_validator(
         "register_court", "register_number", "tax_number", "vat_id", "iban", "bic", "bank_name", "email", "phone",
@@ -102,13 +109,23 @@ class CompanyProfileIn(In):
     def _directors(cls, v: list[str]) -> list[str]:
         cleaned = [d.strip() for d in v if d.strip()]
         if not cleaned or any(len(d) > 100 for d in cleaned):
-            raise ValueError("Mindestens ein Geschäftsführer (max. 100 Zeichen je Name)")
+            raise ValueError("Mindestens ein Inhaber, Gesellschafter oder Geschäftsführer (max. 100 Zeichen je Name)")
         return cleaned
 
     @model_validator(mode="after")
-    def _legal_form_in_name(self) -> CompanyProfileIn:
-        if self.legal_form not in self.legal_name:
-            raise ValueError(f"Der Firmenname muss den Zusatz „{self.legal_form}“ enthalten")
+    def _legal_form_rules(self) -> CompanyProfileIn:
+        if is_corporation(self.legal_form):
+            if self.legal_form not in self.legal_name:
+                raise ValueError(f"Der Firmenname muss den Zusatz „{self.legal_form}“ enthalten")
+            if self.accounting_method is None:
+                self.accounting_method = "bilanz"
+            elif self.accounting_method != "bilanz":
+                raise ValueError(f"{self.legal_form} ist bilanzierungspflichtig (EÜR nicht zulässig)")
+        else:
+            if self.accounting_method is None:
+                self.accounting_method = "euer"
+        if self.legal_form == "GbR" and len(self.managing_directors) < 1:
+            raise ValueError(f"Mindestens ein {director_label(self.legal_form)} erforderlich")
         return self
 
 
@@ -132,6 +149,9 @@ class CompanyProfileOut(BaseModel):
     email: str | None
     phone: str | None
     website: str | None
+    small_business: bool = False
+    accounting_method: str = "bilanz"
+    vat_cash_accounting: bool = False
     missing_for_invoices: list[str] = []
 
 
@@ -267,6 +287,7 @@ class InvoiceLineIn(In):
 
 class InvoiceDraftIn(In):
     customer_id: UUID
+    branch_id: UUID | None = None
     service_date_from: dt.date | None = None
     service_date_to: dt.date | None = None
     due_days: int | None = Field(default=None, ge=0, le=120)
@@ -304,6 +325,7 @@ class InvoiceSummaryOut(BaseModel):
     number: str | None
     customer_id: UUID
     customer_name: str
+    branch_id: UUID | None = None
     issue_date: dt.date | None
     due_date: dt.date | None
     total_gross: MoneyOut | None

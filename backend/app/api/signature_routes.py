@@ -11,7 +11,8 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.core_routes import run, tenant
-from app.auth.deps import CurrentUser
+from app.api.encoding import safe_filename
+from app.auth.deps import CurrentUser, require_home_admin
 from app.core.config import get_settings
 from app.services import contracts as ct
 from app.services import documenso as ds
@@ -95,7 +96,17 @@ async def documenso_webhook(request: Request) -> Any:
         raise HTTPException(status_code=400, detail="Ungültige Nutzlast") from exc
     client = _client(request)
     ledger = request.app.state.ledger
-    return await run(request, _guard(lambda conn: ds.apply_event(conn, client, ledger, tenant(), documenso_id=documenso_id, event=event)))
+
+    async def fn(conn: Any) -> Any:
+        from sqlalchemy import text
+
+        # Mandant anhand der Documenso-Dokument-ID auflösen (Multi-Company-fähig), Fallback Stammfirma
+        tid = await conn.scalar(text("SELECT tenant_id FROM signature_requests WHERE documenso_id = :d LIMIT 1"), {"d": documenso_id})
+        if tid is None:
+            tid = await conn.scalar(text("SELECT tenant_id FROM sign_documents WHERE documenso_id = :d LIMIT 1"), {"d": documenso_id})
+        return await ds.apply_event(conn, client, ledger, tid or tenant(), documenso_id=documenso_id, event=event)
+
+    return await run(request, _guard(fn))
 
 
 # ───────── Beliebige Verträge (Lieferanten, Vermieter, NDA, Partner) ─────────
@@ -167,14 +178,15 @@ async def sign_document_file(request: Request, doc_id: UUID, _u: CurrentUser, si
     from app.services import sign_documents as sd
 
     name, pdf = await run(request, lambda conn: sd.file(conn, tenant(), doc_id, signed))
-    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"',
+    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{safe_filename(name)}"',
                                                                  "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 # ───────── Documenso: Verbindung, Abgleich, Vorlagen ─────────
 
 @router.get("/api/admin/documenso")
-async def documenso_status(request: Request, _u: CurrentUser) -> Any:
+async def documenso_status(request: Request, user: CurrentUser) -> Any:
+    require_home_admin(user)
     status = getattr(request.app.state, "documenso_status", None)
     client = getattr(request.app.state, "documenso", None)
     if status is None:
@@ -184,7 +196,8 @@ async def documenso_status(request: Request, _u: CurrentUser) -> Any:
 
 
 @router.post("/api/admin/documenso/connect")
-async def documenso_connect(request: Request, _u: CurrentUser) -> Any:
+async def documenso_connect(request: Request, user: CurrentUser) -> Any:
+    require_home_admin(user)
     from app.services import documenso_setup as dsu
 
     try:
@@ -195,6 +208,7 @@ async def documenso_connect(request: Request, _u: CurrentUser) -> Any:
 
 @router.post("/api/admin/documenso/password-link")
 async def documenso_password_link(request: Request, user: CurrentUser) -> Any:
+    require_home_admin(user)
     from app.services import documenso_setup as dsu
 
     async def fn(conn: Any) -> Any:
