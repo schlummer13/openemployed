@@ -20,7 +20,9 @@ if [ ! -f .env ]; then
   if [ "$MODE" = "--lokal" ]; then
     sed -i.bak -e 's/^APP_ENV=.*/APP_ENV=development/' -e 's/^DEV_LOGIN_ENABLED=.*/DEV_LOGIN_ENABLED=true/' \
       -e 's/^MAIL_AUTH_MODE=.*/MAIL_AUTH_MODE=local/' -e 's/^MAIL_MAILBOX=.*/MAIL_MAILBOX=buchhaltung@openemployed.test/' \
-      -e 's/^SMTP_HOST=.*/SMTP_HOST=mailpit/' -e 's/^SMTP_PORT=.*/SMTP_PORT=1025/' .env && rm -f .env.bak
+      -e 's/^SMTP_HOST=.*/SMTP_HOST=mailpit/' -e 's/^SMTP_PORT=.*/SMTP_PORT=1025/' \
+      -e 's/^DOCUMENSO_SMTP_HOST=.*/DOCUMENSO_SMTP_HOST=mailpit/' -e 's/^DOCUMENSO_SMTP_PORT=.*/DOCUMENSO_SMTP_PORT=1025/' \
+      .env && rm -f .env.bak
   else
     printf "Adresse der App (z. B. https://app.firma.de): "; read -r ORIGIN
     BASE_HOST=$(printf '%s' "$ORIGIN" | sed -e 's|^https\?://||' -e 's|^app\.||' -e 's|/$||')

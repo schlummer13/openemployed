@@ -192,9 +192,40 @@ async def connect(app: Any) -> dict[str, Any]:
     return status
 
 
+async def ensure_connected(app: Any) -> Any:
+    """Synchronisiert den Documenso-Client über mehrere Uvicorn-Worker hinweg, falls noch nicht verbunden."""
+    client = getattr(app.state, "documenso", None)
+    if client is not None:
+        return client
+    s = get_settings()
+    if not s.documenso_database_url.get_secret_value():
+        return None
+    lock = getattr(app.state, "_documenso_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        app.state._documenso_lock = lock
+    async with lock:
+        client = getattr(app.state, "documenso", None)
+        if client is not None:
+            return client
+        try:
+            await connect(app)
+            return getattr(app.state, "documenso", None)
+        except SetupError as exc:
+            app.state.documenso_status = {"connected": False, "error": str(exc)}
+            return None
+        except Exception as exc:
+            log.warning("Documenso-Nachverbindung fehlgeschlagen: %s", exc)
+            app.state.documenso_status = {"connected": False, "error": str(exc)[:300]}
+            return None
+
+
 async def connect_in_background(app: Any) -> None:
-    """Beim Start: wiederholt versuchen, bis Documenso bereit ist (bis ca. 15 Minuten)."""
-    for attempt in range(60):
+    """Beim Start: wiederholt versuchen, bis Documenso bereit ist (auch nach verzögertem Container-Start)."""
+    attempt = 0
+    while True:
+        if getattr(app.state, "documenso", None) is not None:
+            return
         try:
             await connect(app)
             log.info("Documenso verbunden")
@@ -205,6 +236,7 @@ async def connect_in_background(app: Any) -> None:
             log.warning("Documenso-Einrichtung fehlgeschlagen: %s", exc)
             app.state.documenso_status = {"connected": False, "error": str(exc)[:300]}
         await asyncio.sleep(min(60, 5 + attempt * 5))
+        attempt += 1
 
 
 async def password_link(app: Any) -> dict[str, Any]:

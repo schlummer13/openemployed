@@ -204,6 +204,7 @@ services:
       NEXT_PUBLIC_DISABLE_SIGNUP: ${DOCUMENSO_DISABLE_SIGNUP:-false}
       # Webhooks an das interne Backend erlauben (sonst blockiert Documenso private Adressen)
       NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS: backend
+      DOCUMENSO_DISABLE_TELEMETRY: "true"
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${DOCUMENSO_PORT:-8312}:3000"
     healthcheck:

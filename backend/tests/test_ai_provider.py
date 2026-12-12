@@ -120,3 +120,31 @@ def test_github_updater_trigger_and_daily_job(tmp_path: Path) -> None:
     req_data: dict[str, Any] = json.loads((tmp_path / updater.REQUEST_FILE).read_text(encoding="utf-8"))
     assert req_data["requested_by"] == "admin@test.de"
     assert req_data["branch"] == get_settings().update_branch
+
+
+def test_backup_trigger_heartbeat_and_permission_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import system
+
+    backups_dir = tmp_path / "backups"
+    trigger_dir = tmp_path / "trigger"
+    backups_dir.mkdir()
+    trigger_dir.mkdir()
+
+    st = system.backups(base=backups_dir, trigger_dir=trigger_dir)
+    assert st["available"] is True
+    assert st["service_running"] is False
+    assert st["requested"] is False
+
+    (trigger_dir / system.HEARTBEAT_FILE).write_text(dt.datetime.now(dt.UTC).isoformat(), encoding="utf-8")
+    system.request_backup(base=backups_dir, trigger_dir=trigger_dir)
+    st2 = system.backups(base=backups_dir, trigger_dir=trigger_dir)
+    assert st2["service_running"] is True
+    assert st2["requested"] is True
+
+    # Simulierte fehlende Schreibrechte → klare BackupError statt 500
+    def deny(*_a: Any, **_kw: Any) -> int:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "write_text", deny)
+    with pytest.raises(system.BackupError):
+        system.request_backup(base=backups_dir, trigger_dir=trigger_dir)

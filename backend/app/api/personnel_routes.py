@@ -238,10 +238,10 @@ class SignIn(BaseModel):
 
 @router.post(P + "/documents/{doc_id}/sign", status_code=201)
 async def doc_sign(request: Request, doc_id: UUID, data: SignIn, user: CurrentUser) -> Any:
-    from app.api.signature_routes import _client, _guard
+    from app.api.signature_routes import _ensure_client, _guard
     from app.services import documenso as ds
 
-    client = _client(request)
+    client = await _ensure_client(request)
 
     async def fn(conn: Any) -> Any:
         subj = await hr.signature_subject(conn, tenant(), doc_id)
@@ -328,11 +328,11 @@ async def portal_doc_file(request: Request, doc_id: UUID, session: PortalSession
 
 @router.get(f"{P}/documenso-templates")
 async def documenso_templates(request: Request, _u: CurrentUser) -> Any:
-    from app.api.signature_routes import _client
+    from app.api.signature_routes import _ensure_client
     from app.services import documenso as ds
     from app.services import documenso_setup as dsu
 
-    client = _client(request)
+    client = await _ensure_client(request)
     try:
         return jsonable_encoder(await dsu.templates(client))
     except ds.SignatureError as exc:
@@ -349,10 +349,10 @@ class EmployeeTemplateIn(BaseModel):
 
 @router.post(P + "/{employee_id}/documenso-template", status_code=201)
 async def employee_template(request: Request, employee_id: UUID, data: EmployeeTemplateIn, user: CurrentUser) -> Any:
-    from app.api.signature_routes import _client, _guard
+    from app.api.signature_routes import _ensure_client, _guard
     from app.services import documenso_setup as dsu
 
-    client = _client(request)
+    client = await _ensure_client(request)
     recipients = [{"id": int(r["id"]), "email": str(r["email"]).strip().lower(), "name": str(r.get("name") or "")[:200]}
                   for r in data.recipients if r.get("email")]
 

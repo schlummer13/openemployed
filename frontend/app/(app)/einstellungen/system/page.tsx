@@ -50,7 +50,7 @@ interface Sys {
   update_command: string;
   restore_command: string;
   update: UpdateStatus;
-  backups: { available: boolean; files: { kind: string; name: string; size: number; created: string; verified: boolean }[]; last_success: string | null; last_failure: string | null; requested: boolean };
+  backups: { available: boolean; service_running?: boolean; files: { kind: string; name: string; size: number; created: string; verified: boolean }[]; last_success: string | null; last_failure: string | null; requested: boolean };
 }
 interface McpStatus {
   enabled: boolean;
@@ -304,11 +304,12 @@ function SystemInfo() {
   useEffect(load, [load]);
 
   const u = sys?.update;
+  const bReq = sys?.backups.requested;
   useEffect(() => {
-    if (!u?.requested && !u?.running) return;
+    if (!u?.requested && !u?.running && !bReq) return;
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
-  }, [u?.requested, u?.running, load]);
+  }, [u?.requested, u?.running, bReq, load]);
 
   if (!sys) return <PageSkeleton stats={0} />;
   const b = sys.backups;
@@ -443,8 +444,12 @@ function SystemInfo() {
       </Card>
       <Card>
         <CardHeader title="Datensicherung" description="Täglich automatisch (30 tägliche, 12 monatliche, 10 jährliche), jede Sicherung wird geprüft und mit SHA-256 versehen."
-          actions={<Button disabled={!b.available || b.requested} onClick={async () => { try { await api("POST", "/api/admin/system/backup"); toast("Sicherung angefordert – startet innerhalb von 30 Sekunden."); load(); } catch (e) { toast(e instanceof HttpError ? e.message : "Fehlgeschlagen", "error"); } }}>{b.requested ? "angefordert …" : "Jetzt sichern"}</Button>} />
+          actions={<div className="flex items-center gap-2">
+            {b.service_running !== undefined && <Badge tone={b.service_running ? "green" : "amber"}>{b.service_running ? "Sicherungsdienst aktiv" : "Sicherungsdienst aus"}</Badge>}
+            <Button disabled={!b.available || b.requested} onClick={async () => { try { await api("POST", "/api/admin/system/backup"); toast("Sicherung angefordert – startet innerhalb von 10 Sekunden."); load(); } catch (e) { toast(e instanceof HttpError ? e.message : "Fehlgeschlagen", "error"); } }}>{b.requested ? "angefordert …" : "Jetzt sichern"}</Button>
+          </div>} />
         {!b.available ? <Alert kind="warning">Sicherungsverzeichnis ist im Backend nicht eingebunden (docker-compose: Volume /backups).</Alert> : <>
+          {b.service_running === false && <div className="mb-3"><Alert kind="warning">Der Container <code>backup</code> läuft aktuell nicht. Bitte mit <code>docker compose up -d backup</code> starten.</Alert></div>}
           <p className="mb-3 text-sm">Letzte erfolgreiche Sicherung: <strong>{b.last_success ? new Date(b.last_success).toLocaleString("de-DE") : "noch keine"}</strong>{b.last_failure && <span className="text-red-600"> · letzter Fehler {new Date(b.last_failure).toLocaleString("de-DE")}</span>}</p>
           <ul className="max-h-72 divide-y divide-slate-100 overflow-y-auto text-sm dark:divide-white/5">
             {b.files.map((f) => <li key={f.kind + f.name} className="flex items-center gap-3 py-1.5"><span className="min-w-0 flex-1 truncate font-mono text-xs">{f.name}</span><Badge>{f.kind}</Badge><span className="text-xs tabular text-slate-500">{mb(f.size)}</span><a className="text-xs font-medium text-brand-600 hover:underline dark:text-brand-300" href={`/api/admin/system/backups/${encodeURIComponent(f.name)}`}>Download</a></li>)}

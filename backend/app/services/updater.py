@@ -55,13 +55,21 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return None
 
 
-def _write_json(path: Path, data: dict[str, Any]) -> None:
+def _write_json(path: Path, data: dict[str, Any], *, strict: bool = False) -> None:
     try:
         if path.parent.exists():
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(path)
-    except Exception:
+    except PermissionError as exc:
+        if strict:
+            raise UpdateError(
+                "Keine Schreibrechte im Update-Trigger (/update-trigger) – bitte den Container „updater“ neu starten"
+            ) from exc
+        log.debug("Konnte %s nicht schreiben (Rechte)", path, exc_info=True)
+    except Exception as exc:
+        if strict:
+            raise UpdateError(f"Update konnte nicht angefordert werden: {exc}") from exc
         log.debug("Konnte %s nicht schreiben", path, exc_info=True)
 
 
@@ -231,5 +239,5 @@ def request_update(
         "branch": b,
         "target_sha": target_sha,
     }
-    _write_json(base / REQUEST_FILE, req)
+    _write_json(base / REQUEST_FILE, req, strict=True)
     return status(base)

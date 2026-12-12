@@ -10,11 +10,31 @@ TRIGGER_DIR="${BACKUP_TRIGGER_DIR:-/backup-trigger}"
 HOUR="${BACKUP_HOUR:-2}"
 export PGPASSWORD="$POSTGRES_PASSWORD"
 
+# Trigger-Verzeichnis für das Backend (non-root UID 10001) schreibbar machen
+mkdir -p "$TRIGGER_DIR" || true
+chmod 1777 "$TRIGGER_DIR" 2>/dev/null || true
+
+touch_heartbeat() {
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$TRIGGER_DIR/heartbeat.tmp" 2>/dev/null \
+    && chmod 644 "$TRIGGER_DIR/heartbeat.tmp" 2>/dev/null \
+    && mv "$TRIGGER_DIR/heartbeat.tmp" "$TRIGGER_DIR/heartbeat" 2>/dev/null || true
+}
+
+db_exists() {
+  [ "$(psql -h postgres -U "$POSTGRES_USER" -d postgres -Atqc "SELECT 1 FROM pg_database WHERE datname = '$1'" 2>/dev/null || echo "")" = "1" ]
+}
+
 run_backup() {
   ts=$(date +%Y-%m-%d_%H%M)
   day=$(date +%d); month=$(date +%m)
   mkdir -p "$BACKUP_DIR/daily" "$BACKUP_DIR/monthly" "$BACKUP_DIR/yearly" || return 1
-  for db in openemployed documenso; do
+  dbs="openemployed"
+  if db_exists documenso; then
+    dbs="$dbs documenso"
+  else
+    echo "HINWEIS: Datenbank documenso existiert nicht – übersprungen" >&2
+  fi
+  for db in $dbs; do
     file="$BACKUP_DIR/daily/${db}_${ts}.dump"
     rm -f "$file.part"
     if ! pg_dump -h postgres -U "$POSTGRES_USER" -d "$db" -Fc -Z 6 -f "$file.part"; then
@@ -49,6 +69,7 @@ echo "Datensicherung aktiv – täglich um ${HOUR}:30 Uhr"
 last=""
 failed_day=""
 while true; do
+  touch_heartbeat
   today=$(date +%Y-%m-%d)
   if [ "$(date +%H)" -ge "$HOUR" ] && [ "$(date +%M)" -ge 30 ] && [ "$last" != "$today" ] && [ "$failed_day" != "$today" ]; then
     if run_backup; then
@@ -73,5 +94,5 @@ while true; do
       date -u +%Y-%m-%dT%H:%M:%SZ > "$BACKUP_DIR/last_failure" || true
     fi
   fi
-  sleep 30
+  sleep 10
 done

@@ -32,10 +32,14 @@ class SignatureIn(BaseModel):
     countersign: bool = False
 
 
-def _client(request: Request) -> ds.DocumensoClient:
+async def _ensure_client(request: Request) -> ds.DocumensoClient:
     client = getattr(request.app.state, "documenso", None)
     if client is None:
-        raise HTTPException(status_code=503, detail="Documenso ist nicht eingerichtet (DOCUMENSO_API_TOKEN fehlt)")
+        from app.services import documenso_setup as dsu
+
+        client = await dsu.ensure_connected(request.app)
+    if client is None:
+        raise HTTPException(status_code=503, detail="Documenso ist nicht eingerichtet oder derzeit nicht erreichbar")
     return client  # type: ignore[no-any-return]
 
 
@@ -52,7 +56,7 @@ def _guard(fn: Any) -> Any:
 
 @router.post("/api/signatures", status_code=201)
 async def create_signature(request: Request, data: SignatureIn, user: CurrentUser) -> Any:
-    client = _client(request)
+    client = await _ensure_client(request)
     return jsonable_encoder(await run(request, _guard(lambda conn: ds.create_request(
         conn, client, tenant(), subject_type=data.subject_type, subject_id=data.subject_id, signer_name=data.signer_name,
         signer_email=data.signer_email, countersigner_email=user.email if data.countersign else None, actor=user.email,
@@ -61,6 +65,10 @@ async def create_signature(request: Request, data: SignatureIn, user: CurrentUse
 
 @router.get("/api/signatures")
 async def list_signatures(request: Request, _u: CurrentUser, subject_type: str | None = None, subject_id: UUID | None = None) -> Any:
+    if getattr(request.app.state, "documenso", None) is None:
+        from app.services import documenso_setup as dsu
+
+        await dsu.ensure_connected(request.app)
     rows = await run(request, lambda conn: ds.list_requests(conn, tenant(), subject_type, subject_id))
     return {"configured": getattr(request.app.state, "documenso", None) is not None, "items": jsonable_encoder(to_ledger_payload(rows))}
 
@@ -75,7 +83,7 @@ async def signature_document(request: Request, request_id: UUID, _u: CurrentUser
 
 @router.post("/api/signatures/{request_id}/refresh")
 async def refresh_signature(request: Request, request_id: UUID, _u: CurrentUser) -> Any:
-    client = _client(request)
+    client = await _ensure_client(request)
     ledger = request.app.state.ledger
     return jsonable_encoder(await run(request, _guard(lambda conn: ds.refresh(conn, client, ledger, tenant(), request_id))))
 
@@ -94,7 +102,7 @@ async def documenso_webhook(request: Request) -> Any:
         documenso_id = int(payload.get("id") or payload["documentId"])
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=400, detail="Ungültige Nutzlast") from exc
-    client = _client(request)
+    client = await _ensure_client(request)
     ledger = request.app.state.ledger
 
     async def fn(conn: Any) -> Any:
@@ -116,6 +124,10 @@ async def sign_documents(request: Request, _u: CurrentUser) -> Any:
     from app.domain.signature_form import options
     from app.services import sign_documents as sd
 
+    if getattr(request.app.state, "documenso", None) is None:
+        from app.services import documenso_setup as dsu
+
+        await dsu.ensure_connected(request.app)
     rows = await run(request, lambda conn: sd.list_all(conn, tenant()))
     from app.services import qes
 
@@ -157,7 +169,7 @@ class SendIn(BaseModel):
 async def sign_document_send(request: Request, doc_id: UUID, data: SendIn, user: CurrentUser) -> Any:
     from app.services import sign_documents as sd
 
-    client = _client(request)
+    client = await _ensure_client(request)
 
     async def fn(conn: Any) -> Any:
         doc = await sd.get(conn, tenant(), doc_id)
@@ -187,6 +199,10 @@ async def sign_document_file(request: Request, doc_id: UUID, _u: CurrentUser, si
 @router.get("/api/admin/documenso")
 async def documenso_status(request: Request, user: CurrentUser) -> Any:
     require_home_admin(user)
+    if getattr(request.app.state, "documenso", None) is None:
+        from app.services import documenso_setup as dsu
+
+        await dsu.ensure_connected(request.app)
     status = getattr(request.app.state, "documenso_status", None)
     client = getattr(request.app.state, "documenso", None)
     if status is None:
@@ -211,6 +227,8 @@ async def documenso_password_link(request: Request, user: CurrentUser) -> Any:
     require_home_admin(user)
     from app.services import documenso_setup as dsu
 
+    await dsu.ensure_connected(request.app)
+
     async def fn(conn: Any) -> Any:
         res = await dsu.password_link(request.app)
         await audit_record(conn, user.email, "documenso.password_link", {"email": res["email"]})
@@ -228,7 +246,7 @@ async def audit_record(conn: Any, actor: str, action: str, after: dict[str, Any]
 async def documenso_sync(request: Request, _u: CurrentUser) -> Any:
     from app.services import documenso_setup as dsu
 
-    client = _client(request)
+    client = await _ensure_client(request)
     ledger = request.app.state.ledger
     return await run(request, _guard(lambda conn: dsu.sync(conn, client, ledger, tenant())))
 
@@ -237,7 +255,7 @@ async def documenso_sync(request: Request, _u: CurrentUser) -> Any:
 async def documenso_templates(request: Request, _u: CurrentUser) -> Any:
     from app.services import documenso_setup as dsu
 
-    client = _client(request)
+    client = await _ensure_client(request)
     try:
         return jsonable_encoder(await dsu.templates(client))
     except ds.SignatureError as exc:
@@ -263,7 +281,7 @@ class UseTemplateIn(BaseModel):
 async def documenso_use_template(request: Request, template_id: int, data: UseTemplateIn, user: CurrentUser) -> Any:
     from app.services import documenso_setup as dsu
 
-    client = _client(request)
+    client = await _ensure_client(request)
 
     async def fn(conn: Any) -> Any:
         try:

@@ -262,6 +262,8 @@ async def backup_now(user: CurrentUser) -> Any:
         system.request_backup()
     except FileNotFoundError as exc:
         raise HTTPException(status_code=409, detail="Sicherungsverzeichnis ist nicht eingebunden (docker-compose: /backups)") from exc
+    except system.BackupError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"requested": True}
 
 

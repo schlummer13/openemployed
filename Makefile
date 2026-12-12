@@ -20,6 +20,7 @@ secrets:
 	@set -a; . ./.env; set +a; ./infra/documenso/generate-cert.sh
 
 up:
+	@if [ -f .env ] && [ ! -f infra/documenso/cert.p12 ]; then set -a; . ./.env; set +a; ./infra/documenso/generate-cert.sh; fi
 	$(COMPOSE) --profile lokal up -d --build --remove-orphans
 
 down:

@@ -13,6 +13,10 @@ SHA_FILE="$TRIGGER_DIR/current_sha"
 
 git config --global --add safe.directory "$WORKSPACE" || true
 
+# Trigger-Verzeichnis für das Backend (non-root UID 10001) schreibbar machen
+mkdir -p "$TRIGGER_DIR" || true
+chmod 1777 "$TRIGGER_DIR" 2>/dev/null || true
+
 write_status() {
   state="$1"
   step="$2"
