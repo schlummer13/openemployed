@@ -114,7 +114,7 @@ async def save_settings(request: Request, data: SettingsIn, user: CurrentUser) -
 
         mailer = build_mailer(get_settings())
         request.app.state.mailer = ArchivingMailer(mailer, request.app.state.engine, home) if mailer else None
-    if any(k in ("ai_provider", "ollama_model") for k in data.changes):
+    if any(k in ("ai_provider", "anthropic_api_key") for k in data.changes):
         from app.services.ai import build_provider
         from app.services.extraction import ProviderExtractor
 
@@ -193,12 +193,66 @@ async def test_webhook(request: Request, wid: UUID, _u: CurrentUser) -> Any:
     return await webhooks.deliver_due(request.app.state.engine)
 
 
-# ───────── System und Datensicherung ─────────
+# ───────── System, GitHub-Updates und Datensicherung ─────────
 
 @router.get("/system")
-async def system_info(user: CurrentUser) -> Any:
+async def system_info(request: Request, user: CurrentUser) -> Any:
+    from app.services import updater
+
     require_home_admin(user)
-    return money_json({**system.info(), "backups": system.backups()})
+
+    async def fn(conn: Any) -> Any:
+        await settings_store.ensure_fresh(conn, get_settings().tenant_id)
+        return {**system.info(), "backups": system.backups(), "update": updater.status()}
+
+    return money_json(await run(request, fn))
+
+
+@router.post("/system/update/check")
+async def check_system_update(request: Request, user: CurrentUser) -> Any:
+    from app.services import updater
+
+    require_home_admin(user)
+    await run(request, lambda conn: settings_store.ensure_fresh(conn, get_settings().tenant_id))
+    try:
+        return money_json(await updater.check_github())
+    except updater.UpdateError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/system/update/apply", status_code=202)
+async def apply_system_update(request: Request, user: CurrentUser) -> Any:
+    from app.services import audit, updater
+
+    require_home_admin(user)
+    await run(request, lambda conn: settings_store.ensure_fresh(conn, get_settings().tenant_id))
+    try:
+        st = updater.request_update(user.email, reason="manual")
+    except updater.UpdateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await run(
+        request,
+        lambda conn: audit.record(
+            conn, tenant_id=get_settings().tenant_id, actor=user.email, action="system.update_requested",
+            entity_type="system", entity_id=None, after={"branch": st["branch"], "repo": st["repo"]},
+        ),
+    )
+    return money_json(st)
+
+
+class AutoUpdateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+@router.put("/system/update/auto")
+async def toggle_auto_update(request: Request, data: AutoUpdateIn, user: CurrentUser) -> Any:
+    from app.services import updater
+
+    require_home_admin(user)
+    home = get_settings().tenant_id
+    await run(request, lambda conn: settings_store.save(conn, home, {"auto_update_enabled": data.enabled}, user.email))
+    return money_json(updater.status())
 
 
 @router.post("/system/backup", status_code=202)

@@ -90,7 +90,13 @@ async def ai_book(request: Request, receipt_id: UUID, user: CurrentUser) -> Any:
 
     provider = getattr(request.app.state, "ai", None)
     if provider is None:
-        raise HTTPException(status_code=503, detail="KI ist nicht eingerichtet (OLLAMA_URL für lokale KI) – Beleg regelbasiert buchen")
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Optionale Cloud-KI ist abgeschaltet – Beleg regelbasiert buchen "
+                "oder MCP-Server unter System & Integrationen aktivieren"
+            ),
+        )
     ledger = request.app.state.ledger
     try:
         out = await ac.book_receipt_with_ai_detached(request.app.state.engine, ledger, provider, tenant(), receipt_id, user.email)

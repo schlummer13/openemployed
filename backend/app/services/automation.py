@@ -431,6 +431,29 @@ async def _sv_values(ctx: Context, today: dt.date) -> tuple[str, str, dict[str, 
     return "ok", ("; ".join(parts) or "SV-Werte aktuell"), res
 
 
+async def _github_update(ctx: Context, today: dt.date) -> tuple[str, str, dict[str, Any]]:
+    """Prüft täglich auf eine neue Version auf GitHub und startet bei aktiviertem Auto-Update die Aktualisierung."""
+    if ctx.tenant_id != get_settings().tenant_id:
+        return "skipped", "Updates gelten installationsweit und laufen über die Stammfirma", {}
+    from app.services import settings_store, updater
+
+    async with ctx.engine.connect() as conn:
+        await settings_store.ensure_fresh(conn, ctx.tenant_id)
+    st = await updater.check_github()
+    if not st["update_available"]:
+        ver = st["current_version"]
+        sha = st.get("current_sha")
+        return "ok", f"Aktuell (Version {ver}{f' · {sha}' if sha else ''})", st
+    lc = st.get("last_check") or {}
+    remote_label = f"{lc.get('remote_version', '')} ({lc.get('remote_sha', '')})".strip()
+    if not st["auto_update_enabled"]:
+        return "ok", f"Neue Version {remote_label} auf GitHub verfügbar (Auto-Update ausgeschaltet)", st
+    if not st["updater_ready"]:
+        return "ok", f"Neue Version {remote_label} auf GitHub verfügbar (Updater-Container nicht aktiv)", st
+    requested = updater.request_update("system:auto-update", reason="daily_schedule", target_sha=lc.get("remote_sha"))
+    return "ok", f"Neue Version {remote_label} gefunden – automatisches Update inkl. Sicherung gestartet", requested
+
+
 def _need_mail(ctx: Context) -> str | None:
     return None if ctx.mailer is not None else "E-Mail (Google Workspace) nicht eingerichtet"
 
@@ -477,12 +500,15 @@ JOBS: tuple[Job, ...] = (
         "every@1", "jede Minute", _workflows),
     Job("exchange_rates", "EZB-Wechselkurse", "Holt werktags die Referenzkurse der Europäischen Zentralbank für Rechnungen in "
         "Fremdwährung (nur wenn Kunden in Fremdwährung abgerechnet werden).", "daily@17", "täglich 17:00", _exchange_rates),
-    Job("open_banking_sync", "Open-Banking-Abruf (PSD2 / Wise)", "Ruft alle 6 Stunden neue Bankumsätze und Kontostände von "
-        "angebundenen Open-Banking-Konten (z. B. N26, Revolut, Wise, Qonto) ab und ordnet eindeutige Zahlungen zu.",
+    Job("open_banking_sync", "Bank-Abruf (Subsembly / Open Banking / Wise)", "Ruft alle 6 Stunden neue Bankumsätze und Kontostände von "
+        "angebundenen Konten (Subsembly FINTS/Connect, PSD2, Wise) ab und ordnet eindeutige Zahlungen zu.",
         "every@360", "alle 6 Stunden", _open_banking_sync),
     Job("sv_values", "Sozialversicherungswerte aktualisieren", "Bezieht automatisch aktuelle SV-Rechengrößen, Mindestlohn, "
         "Minijob-Grenze und Krankenkassen-Zusatzbeiträge (JSON-Feed oder ITSG-XML) und prüft auf neue BMF-Lohnsteuer-PAPs.",
         "weekly@0@6", "montags 06:00", _sv_values),
+    Job("github_update", "Automatisches GitHub-Update", "Prüft täglich nach dem Nacht-Backup auf neue Versionen auf GitHub und führt "
+        "das Update (Sicherung → git pull → Neubau → Migrationen) automatisch durch, wenn Auto-Update aktiv ist.",
+        "daily@3", "täglich 03:00", _github_update),
     Job("cleanup", "Datenbereinigung", "Löscht abgelaufene Portal-Anmeldecodes, -sitzungen und alte Protokolle (Datensparsamkeit).",
         "daily@3", "täglich 03:00", _cleanup),
 )

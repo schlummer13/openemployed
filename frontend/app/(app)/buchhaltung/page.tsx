@@ -229,7 +229,7 @@ function Datev({ act, busy, setNotice }: Props) {
 interface Connection {
   id: string;
   label: string;
-  kind: "fints" | "enable_banking" | "gocardless" | "wise" | "file";
+  kind: "fints_connect" | "fints" | "enable_banking" | "gocardless" | "wise" | "file";
   provider?: string;
   aspsp_name?: string | null;
   aspsp_country?: string | null;
@@ -254,17 +254,29 @@ interface ObBank { id: string; name: string; country: string; bic: string | null
 interface FintsResult { status: "ok" | "tan"; token?: string; challenge?: string; decoupled?: boolean; challenge_html?: string | null; new?: number; rows?: number; auto_matched?: number }
 
 const PROVIDER_LABEL: Record<string, string> = {
+  fints_connect: "Subsembly FINTS/Connect",
   enable_banking: "Open Banking (PSD2)",
   gocardless: "GoCardless (PSD2)",
   wise: "Wise API",
-  fints: "FinTS / HBCI",
+  fints: "FinTS (Alt)",
 };
+
+interface SubsemblyStatus {
+  fints_product_id: boolean;
+  token_configured: boolean;
+  login_configured: boolean;
+  ready: boolean;
+  bank_code: string;
+  server_url: string;
+  shop_url: string;
+  portal_url: string;
+}
 
 function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () => void }) {
   const fb = useFeedback();
-  const [data, setData] = useState<{ connections: Connection[]; expiring: { id: string; label: string; expired: boolean; days_left: number }[]; fints_ready: boolean; open_banking: OpenBankingStatus } | null>(null);
-  const [mode, setMode] = useState<null | "psd2" | "wise" | "fints">(null);
-  const [form, setForm] = useState({ label: "", bank_code: "", server_url: "", login_name: "", iban: "" });
+  const [data, setData] = useState<{ connections: Connection[]; expiring: { id: string; label: string; expired: boolean; days_left: number }[]; fints_ready: boolean; subsembly?: SubsemblyStatus; open_banking: OpenBankingStatus } | null>(null);
+  const [mode, setMode] = useState<null | "subsembly" | "psd2" | "wise">(null);
+  const [subForm, setSubForm] = useState({ label: "", iban: "", login_name: "", token: "" });
   const [wiseForm, setWiseForm] = useState({ label: "Wise Geschäftskonto", api_token: "", currency: "EUR", iban: "" });
   const [psd2, setPsd2] = useState({ country: "DE", q: "", psu_type: "business" as "business" | "personal", aspsp_name: "" });
   const [banks, setBanks] = useState<ObBank[]>([]);
@@ -272,7 +284,7 @@ function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () 
   const [sync, setSync] = useState<{ id: string; label: string; pin: string; days: number } | null>(null);
   const [tan, setTan] = useState<{ token: string; challenge: string; decoupled: boolean; value: string } | null>(null);
   const load = useCallback(() => {
-    void api<{ connections: Connection[]; expiring: { id: string; label: string; expired: boolean; days_left: number }[]; fints_ready: boolean; open_banking: OpenBankingStatus }>("GET", "/api/bank/connections")
+    void api<{ connections: Connection[]; expiring: { id: string; label: string; expired: boolean; days_left: number }[]; fints_ready: boolean; subsembly?: SubsemblyStatus; open_banking: OpenBankingStatus }>("GET", "/api/bank/connections")
       .then(setData)
       .catch(() => undefined);
   }, []);
@@ -316,18 +328,19 @@ function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () 
     });
 
   const ob = data?.open_banking;
+  const sub = data?.subsembly;
 
   return (
     <Card className="mb-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="font-semibold">Bankverbindungen (Open Banking / PSD2, Wise &amp; FinTS)</h2>
-          <p className="text-xs text-slate-500">Direktanbindung für Banken ohne FinTS wie <strong>N26, Revolut, Qonto, Vivid &amp; Wise</strong> (per PSD2 / Open Banking oder API-Token) sowie klassische deutsche Banken (FinTS/HBCI).</p>
+          <h2 className="font-semibold">Bankverbindungen (Subsembly FINTS/Connect, Open Banking &amp; Wise)</h2>
+          <p className="text-xs text-slate-500">Direktanbindung per <strong>Subsembly FINTS/Connect</strong> (Token angeben &amp; loslegen – N26, Revolut, Qonto, PayPal, ING, DKB, Sparkassen u. v. m., nur 1× alle 180 Tage SCA), Open Banking / PSD2 oder Wise API.</p>
         </div>
         <div className="flex flex-wrap gap-1.5">
-          <Button variant={mode === "psd2" ? "primary" : "secondary"} onClick={() => setMode(mode === "psd2" ? null : "psd2")}>+ Open Banking (N26, Revolut …)</Button>
+          <Button variant={mode === "subsembly" ? "primary" : "secondary"} onClick={() => setMode(mode === "subsembly" ? null : "subsembly")}>+ Subsembly FINTS/Connect</Button>
+          <Button variant={mode === "psd2" ? "primary" : "secondary"} onClick={() => setMode(mode === "psd2" ? null : "psd2")}>+ Open Banking (PSD2)</Button>
           <Button variant={mode === "wise" ? "primary" : "secondary"} onClick={() => setMode(mode === "wise" ? null : "wise")}>+ Wise API</Button>
-          <Button variant={mode === "fints" ? "primary" : "secondary"} onClick={() => setMode(mode === "fints" ? null : "fints")}>+ FinTS</Button>
         </div>
       </div>
 
@@ -344,7 +357,7 @@ function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () 
       {(data?.connections ?? []).length > 0 && (
         <ul className="mb-3 divide-y divide-slate-100 text-sm dark:divide-slate-800">
           {data!.connections.map((c) => {
-            const isOb = c.kind === "enable_banking" || c.kind === "gocardless" || c.kind === "wise";
+            const isAutoSync = c.kind === "fints_connect" || c.kind === "enable_banking" || c.kind === "gocardless" || c.kind === "wise";
             const expDate = c.consent_valid_until ? new Date(c.consent_valid_until) : null;
             const daysLeft = expDate ? Math.ceil((expDate.getTime() - Date.now()) / 86_400_000) : null;
             const expired = daysLeft !== null && daysLeft <= 0;
@@ -353,7 +366,7 @@ function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () 
                 <span className="min-w-0">
                   <span className="flex flex-wrap items-center gap-1.5">
                     <strong>{c.label}</strong>
-                    <Badge tone={isOb ? "blue" : "slate"}>{PROVIDER_LABEL[c.kind] ?? c.kind}</Badge>
+                    <Badge tone={isAutoSync ? "blue" : "slate"}>{PROVIDER_LABEL[c.kind] ?? c.kind}</Badge>
                     {daysLeft !== null && (
                       <Badge tone={expired ? "red" : daysLeft <= 14 ? "amber" : "green"}>
                         {expired ? "Freigabe abgelaufen" : `Consent noch ${daysLeft} Tage`}
@@ -367,9 +380,9 @@ function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () 
                   </span>
                 </span>
                 <span className="flex flex-wrap gap-2">
-                  {isOb ? (
+                  {isAutoSync ? (
                     <>
-                      <Button className="!px-2.5 !h-7 !py-0 !text-xs" variant="primary" disabled={busy || expired} onClick={() => void syncOpenBanking(c)}>Umsätze abrufen</Button>
+                      <Button className="!px-2.5 !h-7 !py-0 !text-xs" variant="primary" disabled={busy || expired || (c.kind === "fints_connect" && !data?.fints_ready)} onClick={() => void syncOpenBanking(c)}>Umsätze abrufen</Button>
                       {(c.kind === "enable_banking" || c.kind === "gocardless") && c.aspsp_name && (
                         <Button className="!px-2.5 !h-7 !py-0 !text-xs" disabled={busy} onClick={() => void startPsd2(c.aspsp_name!, c.aspsp_country || "DE", (c.psu_type as "business" | "personal") || "business", c.kind)}>
                           Freigabe erneuern
@@ -385,6 +398,60 @@ function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () 
             );
           })}
         </ul>
+      )}
+
+      {mode === "subsembly" && (
+        <div className="mt-2 space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 dark:border-white/10 dark:bg-white/[0.02]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">Subsembly FINTS/Connect (Token angeben &amp; loslegen)</h3>
+              <p className="text-xs text-slate-500">
+                Verbindet N26, Revolut, Qonto, Finom, Kontist, PayPal, Amex, ING Business, DKB, Commerzbank, Sparkassen &amp; Volksbanken über <code>https://banksapi.io/fints</code> (BLZ <code>92020000</code>).{" "}
+                <a href="https://subsembly.com/shop/" target="_blank" rel="noopener noreferrer" className="font-medium underline">Token im Subsembly Shop ↗</a> ·{" "}
+                <a href="https://fintsconnect.com/" target="_blank" rel="noopener noreferrer" className="font-medium underline">FINTS/Connect Portal ↗</a>
+              </p>
+            </div>
+            <Button className="!px-2.5 !h-7 !py-0 !text-xs" onClick={() => setMode(null)}>Schließen</Button>
+          </div>
+          {data && !data.fints_ready && (
+            <Alert kind="warning">
+              Bitte zuerst deine <strong>FinTS-Produkt-ID</strong> im laufenden Betrieb eintragen:{" "}
+              <Link href="/einstellungen/system?group=bank" className="font-medium underline">System &amp; Integrationen → Banking &amp; FINTS/Connect</Link>.
+            </Alert>
+          )}
+          <form
+            className="grid gap-3 md:grid-cols-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void act(async () => {
+                await api("POST", "/api/bank/subsembly/connect", {
+                  label: subForm.label,
+                  iban: subForm.iban,
+                  login_name: subForm.login_name || null,
+                  token: subForm.token || null,
+                });
+                setSubForm({ label: "", iban: "", login_name: "", token: "" });
+                setMode(null);
+                setNotice("Subsembly FINTS/Connect-Konto verbunden – du kannst jetzt per Klick Umsätze abrufen.");
+                load();
+              });
+            }}
+          >
+            <Field label="Bezeichnung"><Input required placeholder="z. B. N26 Geschäftskonto" value={subForm.label} onChange={(e) => setSubForm({ ...subForm, label: e.target.value })} /></Field>
+            <Field label="IBAN"><Input required placeholder="DE89 3704 0044 …" value={subForm.iban} onChange={(e) => setSubForm({ ...subForm, iban: e.target.value.toUpperCase() })} /></Field>
+            <Field label="FINTS/Connect Benutzerkennung" hint={sub?.login_configured ? "leer lassen = Standard aus System & Integrationen" : "aus dem FINTS/Connect Dashboard"}>
+              <Input required={!sub?.login_configured} autoComplete="off" value={subForm.login_name} onChange={(e) => setSubForm({ ...subForm, login_name: e.target.value })} />
+            </Field>
+            <Field label="Subsembly FINTS/Connect Token / PIN" hint={sub?.token_configured ? "leer lassen = Standard-Token aus System & Integrationen" : "wird verschlüsselt in der Datenbank gespeichert"}>
+              <Input type="password" required={!sub?.token_configured} autoComplete="off" value={subForm.token} onChange={(e) => setSubForm({ ...subForm, token: e.target.value })} />
+            </Field>
+            <div className="flex items-end gap-2 md:col-span-2">
+              <Button type="submit" variant="primary" disabled={busy}>Konto verbinden</Button>
+              <Button type="button" onClick={() => setMode(null)}>Abbrechen</Button>
+              <Link href="/einstellungen/system?group=bank" className="ml-auto text-xs text-brand-700 underline dark:text-brand-300">FinTS-ID &amp; Standard-Token in Einstellungen verwalten →</Link>
+            </div>
+          </form>
+        </div>
       )}
 
       {mode === "psd2" && (
@@ -469,20 +536,6 @@ function Connections({ act, busy, setNotice, onSynced }: Props & { onSynced: () 
             <Button type="button" onClick={() => setMode(null)}>Abbrechen</Button>
           </div>
         </form>
-      )}
-
-      {mode === "fints" && (
-        <div className="mt-2 space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 dark:border-white/10 dark:bg-white/[0.02]">
-          {data && !data.fints_ready && <Alert kind="warning">Für FinTS ist eine bei der Deutschen Kreditwirtschaft registrierte Produkt-ID nötig (<code>FINTS_PRODUCT_ID</code> unter System &amp; Integrationen → Banking &amp; PSD2).</Alert>}
-          <form className="grid gap-3 md:grid-cols-3" onSubmit={(e) => { e.preventDefault(); void act(async () => { await api("POST", "/api/bank/connections", form); setForm({ label: "", bank_code: "", server_url: "", login_name: "", iban: "" }); setMode(null); load(); }); }}>
-            <Field label="Bezeichnung"><Input required placeholder="z. B. Sparkasse Geschäftskonto" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} /></Field>
-            <Field label="IBAN"><Input required value={form.iban} onChange={(e) => setForm({ ...form, iban: e.target.value.toUpperCase() })} /></Field>
-            <Field label="Bankleitzahl"><Input required inputMode="numeric" maxLength={8} value={form.bank_code} onChange={(e) => setForm({ ...form, bank_code: e.target.value })} /></Field>
-            <Field label="FinTS-Server-URL" hint="steht auf der Website der Bank (z. B. „HBCI/FinTS-Zugang“)"><Input required placeholder="https://…" value={form.server_url} onChange={(e) => setForm({ ...form, server_url: e.target.value })} /></Field>
-            <Field label="Anmeldename / Legitimations-ID"><Input required autoComplete="off" value={form.login_name} onChange={(e) => setForm({ ...form, login_name: e.target.value })} /></Field>
-            <div className="flex items-end gap-2"><Button type="submit" variant="primary" disabled={busy}>Speichern</Button><Button type="button" onClick={() => setMode(null)}>Abbrechen</Button></div>
-          </form>
-        </div>
       )}
 
       {sync && !tan && (

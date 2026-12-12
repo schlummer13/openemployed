@@ -337,8 +337,10 @@ async def extract_file(conn: AsyncConnection, extractor: AIExtractor | None, ten
             suggestion = suggest(parse_einvoice(xml), source="einvoice")
         else:
             if extractor is None:
-                raise ExtractionNotConfigured("KI-Belegerkennung ist nicht eingerichtet (lokale KI: OLLAMA_URL, alternativ "
-                                              "ANTHROPIC_API_KEY) – bitte manuell erfassen")
+                raise ExtractionNotConfigured(
+                    "Automatische PDF-KI ist abgeschaltet – E-Rechnungen (ZUGFeRD/XRechnung) werden immer direkt gelesen, "
+                    "sonstige Belege manuell erfassen oder MCP-Module / Cloud-KI unter System & Integrationen aktivieren"
+                )
             raw, tokens, model = await extractor.extract(content, f["mime_type"],
                                                          f"Rechnungsempfänger (wir): {company}. Bitte die Rechnungsdaten erfassen.")
             suggestion = suggest(raw, source="ai")

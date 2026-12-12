@@ -39,7 +39,8 @@ selbst gehostet, GoBD-konform und offen bis zur letzten Zeile.
 <td width="33%" valign="top">
 
 **🔒 Deine Daten bleiben bei dir**<br>
-Läuft komplett auf deinem Server. Sogar die KI-Belegerkennung arbeitet lokal (Ollama) – kein Beleg verlässt das Haus.
+Läuft komplett auf deinem Server – ohne Zwangs-Cloud und ohne schweres Ollama. Feste **MCP-Module** schaltest du gezielt
+ein, wenn du externe KI-Clients verbinden willst.
 
 </td>
 <td width="33%" valign="top">
@@ -67,16 +68,16 @@ Unveränderbares Journal mit Hash-Kette, Audit-Protokoll, Aufbewahrungsfristen u
 </td>
 <td valign="top">
 
-**🏦 Klassische Banken & Neobanken**<br>
-FinTS/HBCI für Sparkassen & Volksbanken, **Open Banking / PSD2** (Enable Banking & GoCardless) für **N26, Revolut, Qonto,
-ING, DKB, Commerzbank**, direkte **Wise API** sowie CAMT.053, MT940 und CSV-Import (inkl. N26-CSV).
+**🏦 Subsembly FINTS/Connect & Open Banking**<br>
+**Subsembly FINTS/Connect** (Token angeben &amp; loslegen – N26, Revolut, Qonto, PayPal, ING, DKB, Sparkassen &amp; Volksbanken,
+nur 1× alle 180 Tage SCA), optional **Open Banking / PSD2** (Enable Banking &amp; GoCardless), **Wise API** sowie CAMT/MT940/CSV.
 
 </td>
 <td valign="top">
 
 **🇩🇪 Gemacht für Deutschland**<br>
-XRechnung 3.0, ZUGFeRD (EN 16931 XSD + Schematron geprüft, auch für § 19 UStG), Peppol, ELSTER, SEPA, DATEV, SKR03/04,
-Feiertage aller Bundesländer – komplett auf Deutsch.
+XRechnung 3.0, ZUGFeRD (EN 16931 XSD + Schematron geprüft, auch für § 19 UStG), Peppol, ELSTER (Hersteller-ID live
+einstellbar), SEPA, DATEV, SKR03/04, Feiertage aller Bundesländer – komplett auf Deutsch.
 
 </td>
 </tr>
@@ -91,17 +92,18 @@ Feiertage aller Bundesländer – komplett auf Deutsch.
 | **Niederlassungen** | Mehrere Filialen/Standorte unter einer Firma (`/niederlassungen`) mit Kostenstelle, Standortleiter und Adresse; Zuordnung in Rechnungen, Angeboten, Belegen, Verträgen, Projekten, Mitarbeitern und Terminen; **Standort-Controlling**, Vergleichs-Charts, **Standort-BWA** (inkl. aufgeteilter Lohnbuchungen) und Journal-/SuSa-Filter pro Niederlassung |
 | **Vertrieb** | Pipeline (Leads → Angebot → Vertrag), Angebote mit Online-Annahme, Verträge mit Abo-Abrechnung, Kundenportal |
 | **Rechnungen** | E-Rechnung ZUGFeRD/Factur-X und **XRechnung 3.0** (Leitweg-ID, auch für Kleinunternehmer ohne USt-IdNr./HRB), Versand per E-Mail oder **Peppol**, Auslandskunden (EU-Reverse-Charge, Drittland), **Fremdwährungen** mit EZB-Kurs, Mahnwesen |
-| **Belege** | Belegpostfach (IMAP), Handy-Erfassung, Lieferanten-Regeln, lokale KI-Erkennung (Ollama/Qwen), automatische Bewirtungs- (70/30) und §-13b-Logik |
-| **Buchhaltung & Banking** | Doppelte Buchführung SKR03/SKR04 mit Standort-Filter, **Open Banking / PSD2** (Enable Banking & GoCardless für N26, Revolut, Qonto, ING, DKB u. v. m.), **Wise Business API**, **FinTS/HBCI** (mit DB-gestütztem TAN-Dialog), Bankimport (CAMT.053, MT940, CSV inkl. N26-Format), automatische Zahlungszuordnung, Anlagen & AfA, Eröffnungsbilanz, DATEV-Export (inkl. EU/Drittland & § 19 UStG), Monats- & Jahresabschluss |
+| **Belege** | Belegpostfach (IMAP), Handy-Erfassung, deterministisches E-Rechnungs-Auslesen (ZUGFeRD/XRechnung), Lieferanten-Regeln, automatische Bewirtungs- (70/30) und §-13b-Logik |
+| **Buchhaltung & Banking** | Doppelte Buchführung SKR03/SKR04 mit Standort-Filter, **Subsembly FINTS/Connect** (Token aus `subsembly.com/shop` angeben &amp; loslegen – N26, Revolut, Qonto, PayPal, ING, DKB, Sparkassen u. v. m.), optional **Open Banking / PSD2** (Enable Banking &amp; GoCardless) &amp; **Wise Business API**, Bankimport (CAMT.053, MT940, CSV inkl. N26-Format), automatische Zahlungszuordnung, Anlagen &amp; AfA, Eröffnungsbilanz, DATEV-Export (inkl. EU/Drittland &amp; § 19 UStG), Monats- &amp; Jahresabschluss |
+| **KI & feste MCP-Module** | **Kein Ollama erforderlich:** 6 feste, kuratierte **MCP-Module** (`POST /api/mcp`, JSON-RPC 2.0) einzeln im laufenden Betrieb zuschaltbar (Rechnungen/Kalender, Belege, Buchhaltung/BWA, Steuern/UStVA, Lohn/Personal, Handbuch/Archiv) + optionales Entwurfs-Schreibrecht; geschützt durch API-Schlüssel &amp; Rollenrechte, GoBD-Festschreibung bleibt technisch gesperrt |
 | **Zahlungsverkehr** | SEPA-Überweisungen (pain.001) und -Lastschriften mit Mandaten (pain.008) |
-| **Lohn & automatische SV-Werte** | Lohnsteuer exakt nach amtlichem BMF-Programmablaufplan (gegen BMF-Rechner geprüft), Midijob/Übergangsbereich, Minijob, Sonderzahlungen, Sachbezüge & Dienstwagen, Pfändung (§ 850c ZPO), DEÜV-Meldungen, Beitragsnachweise, Lohnsteuerbescheinigung, Lohnbuchung je Niederlassung, **Mitarbeiter-Portal**; **automatischer Bezug aktueller Sozialversicherungswerte & Krankenkassen-Zusatzbeiträge** (JSON-Feed oder amtliche ITSG/GKV-AG Stammdatendatei XML nach § 98a SGB IV) inkl. wöchentlichem Job, Plausibilitätsprüfung & BMF-PAP-Check |
+| **Lohn & automatische SV-Werte** | Lohnsteuer exakt nach amtlichem BMF-Programmablaufplan (gegen BMF-Rechner geprüft), Midijob/Übergangsbereich, Minijob, Sonderzahlungen, Sachbezüge &amp; Dienstwagen, Pfändung (§ 850c ZPO), DEÜV-Meldungen, Beitragsnachweise, Lohnsteuerbescheinigung, Lohnbuchung je Niederlassung, **Mitarbeiter-Portal**; **automatischer Bezug aktueller Sozialversicherungswerte &amp; Krankenkassen-Zusatzbeiträge** (JSON-Feed oder amtliche ITSG/GKV-AG Stammdatendatei XML nach § 98a SGB IV) inkl. wöchentlichem Job, Plausibilitätsprüfung &amp; BMF-PAP-Check |
 | **Personal** | Stempeluhr, Urlaub und Abwesenheiten, Feiertage aller Bundesländer im Kalender, Überstunden und Zeitkonto, On-/Offboarding-Checklisten, digitale Personalakte mit Vertragsvorlagen |
 | **Signaturen** | Verträge über **Documenso** (automatisch verbunden), Prüfung der Formvorschriften (Textform/Schriftform), optional qualifizierte elektronische Signatur über externen Anbieter, sonst Ausdruck oder E-Mail mit Scan-Rücklauf |
-| **Steuern** | UStVA (Soll- oder **Ist-Versteuerung nach § 20 UStG** inkl. anteiliger Teilzahlungen) mit ELSTER-Versand (ERiC), ZM, Dauerfristverlängerung, rechtsformabhängige Ertragsteuerschätzung (KSt/GewSt für UG/GmbH, ESt nach § 32a + § 35 GewSt-Anrechnung für Einzelunternehmen/GbR, GewSt-Befreiung für Freiberufler, EÜR-Basis), BWA gesamt & pro Niederlassung |
+| **Steuern** | UStVA (Soll- oder **Ist-Versteuerung nach § 20 UStG** inkl. anteiliger Teilzahlungen) mit ELSTER-Versand (ERiC, Hersteller-ID direkt im laufenden Betrieb einstellbar), ZM, Dauerfristverlängerung, rechtsformabhängige Ertragsteuerschätzung (KSt/GewSt für UG/GmbH, ESt nach § 32a + § 35 GewSt-Anrechnung für Einzelunternehmen/GbR, GewSt-Befreiung für Freiberufler, EÜR-Basis), BWA gesamt &amp; pro Niederlassung |
 | **Archiv** | Revisionssicher: Hash-Kette, Aufbewahrungsfristen, Volltextsuche, gesendete E-Mails als .eml, Spiegelung auf S3 (Object Lock) / WebDAV / Festplatte, GoBD-Export (Z3) mit Prüfskript |
 | **Team** | Projekte (Kanban), Zeiterfassung mit Abrechnung, Reisekosten |
-| **Automatisierung** | Eingebaute Jobs (inkl. Open-Banking-Abruf & SV-Werte-Sync) plus eigene **Workflows** (Cron/Ereignis, Blöcke mit Wenn/Sonst, E-Mail, Aufgabe, HTTP, Python in Sandbox), REST-API-Schlüssel, signierte Webhooks |
-| **Verwaltung** | Mehrere Firmen & Niederlassungen, Rollenrechte (Geschäftsführung, Buchhaltung, Steuerberater nur lesen, Mitarbeiter + eigene Rollen), Anmeldung per Google, Microsoft, OIDC oder E-Mail + Passwort + 2FA, Einstellungen in der App, Datensicherung |
+| **Automatisierung** | Eingebaute Jobs (inkl. Bank-Abruf, SV-Werte-Sync &amp; **täglichem automatischen GitHub-Update**) plus eigene **Workflows** (Cron/Ereignis, Blöcke mit Wenn/Sonst, E-Mail, Aufgabe, HTTP, Python in Sandbox), REST-API-Schlüssel, signierte Webhooks |
+| **Verwaltung & Selbst-Update** | Mehrere Firmen &amp; Niederlassungen, Rollenrechte, SSO/OIDC &amp; 2FA, alle wichtigen IDs (`FinTS-Produkt-ID`, `ELSTER-Hersteller-ID`, `Subsembly Token`, `MCP-Module`) **sofort im laufenden Betrieb in der App konfigurierbar**, **1-Klick- &amp; tägliche automatische Updates direkt von GitHub** (Sicherung → Pull → Neubau → Migrationen) unter *System &amp; Integrationen → Version &amp; Sicherung* |
 
 ## Schnellstart
 
@@ -142,10 +144,10 @@ später unter *System & Integrationen* ändern – ohne `.env`-Bearbeitung (Gehe
 | `backend` | FastAPI, SQLAlchemy (async), Alembic |
 | `ledger` | Rust (axum) – Festschreibung mit Hash-Kette und lückenlosen Nummernkreisen (GoBD) |
 | `postgres` | PostgreSQL 17 |
-| `ollama` | lokale KI (Qwen 2.5 VL) für die Belegerkennung |
 | `sandbox` | isolierte Ausführung von Python-Schritten in Workflows |
 | `documenso` | digitale Signatur (selbst gehostet) |
 | `backup` | tägliche, geprüfte Datensicherung |
+| `updater` | isolierter GitHub-Selbst-Updater (täglich automatisch & 1-Klick in der App) |
 
 <a id="entwicklung"></a>Tests: `make test` · Typprüfung und Linter: `make lint`.
 

@@ -16,8 +16,9 @@ make demo        # Demodaten anlegen (mehrfach ausführbar, legt nichts doppelt 
 | Kundenportal | http://localhost/portal |
 | Kündigungsformular | http://localhost/kuendigen |
 
-Die lokale KI (Ollama mit Qwen 2.5 VL) startet automatisch mit. Beim allerersten Start lädt sie das Modell
-herunter (lokal `qwen2.5vl:3b`, ca. 3 GB) – Fortschritt unter Automatisierungen → KI für Belege.
+Feste **MCP-Module** für externe KI-Clients lassen sich unter *System & Integrationen → KI & MCP-Server* einzeln
+einschalten (standardmäßig alle aus – kein Ollama-Download nötig). E-Rechnungen (ZUGFeRD/XRechnung) werden immer direkt
+und ohne KI gelesen.
 
 ## Was die Testeinstellungen bewirken (`.env`)
 

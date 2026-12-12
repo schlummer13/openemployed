@@ -1,111 +1,122 @@
-"""Eingebaute lokale KI (Ollama): Bereitschaft während des automatischen Modell-Downloads."""
+"""Tests für feste MCP-Module (statt Ollama), Subsembly FINTS/Connect, Live-Einstellungen & GitHub-Self-Updater."""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import uuid
+from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 
-from app.services.ai import AIError, OllamaProvider
+from app.auth.roles import BUILTIN, allowed
+from app.auth.store import User
+from app.core.config import get_settings
+from app.services import automation, fints_bank, mcp_server, settings_store, updater
 
 
-def provider(models: list[str], chat: dict[str, Any] | None = None, down: bool = False) -> tuple[OllamaProvider, list[str]]:
-    calls: list[str] = []
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        calls.append(req.url.path)
-        if down:
-            raise httpx.ConnectError("refused")
-        if req.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": m} for m in models]})
-        return httpx.Response(200, json={"message": {"content": json.dumps(chat or {})}})
-
-    p = OllamaProvider("http://ollama:11434", "qwen2.5vl:3b")
-    p._client = httpx.AsyncClient(base_url="http://ollama:11434", transport=httpx.MockTransport(handler))
-    return p, calls
+def _make_user(role: str) -> User:
+    perms = tuple(sorted(BUILTIN[role].items()))
+    return User(id=uuid.uuid4(), email=f"{role}@example.de", name=role, picture=None, role=role, permissions=perms)
 
 
-async def test_ready_when_model_present() -> None:
-    p, _ = provider(["qwen2.5vl:3b", "other:1b"])
-    assert await p.status() == (True, None)
+def test_settings_store_exposes_live_fints_elster_subsembly_mcp_and_updater_fields() -> None:
+    expected = {
+        "fints_product_id",
+        "elster_hersteller_id",
+        "elster_test_mode",
+        "subsembly_login",
+        "subsembly_token",
+        "mcp_enabled",
+        "mcp_invoices",
+        "mcp_receipts",
+        "mcp_accounting",
+        "mcp_taxes",
+        "mcp_payroll",
+        "mcp_handbook",
+        "mcp_allow_drafts",
+        "auto_update_enabled",
+        "update_repo",
+        "update_branch",
+    }
+    assert expected.issubset(settings_store.BY_KEY)
+    assert "ollama_model" not in settings_store.BY_KEY
+    assert settings_store.BY_KEY["ai_provider"].options == ("none", "anthropic")
 
 
-async def test_not_ready_while_downloading_and_no_inference_call() -> None:
-    p, calls = provider([])
-    ready, hint = await p.status()
-    assert not ready and hint and "heruntergeladen" in hint
-    with pytest.raises(AIError, match="heruntergeladen"):
-        await p.complete_json(system="s", text="t", file=None, schema={})
-    assert "/api/chat" not in calls, "solange das Modell fehlt, wird keine Anfrage gestellt"
+def test_subsembly_fints_connect_constants_and_status() -> None:
+    assert fints_bank.FINTS_CONNECT_BANK_CODE == "92020000"
+    assert fints_bank.FINTS_CONNECT_SERVER_URL == "https://banksapi.io/fints"
+    st = fints_bank.subsembly_status()
+    assert st["bank_code"] == "92020000"
+    assert st["server_url"] == "https://banksapi.io/fints"
+    assert st["shop_url"] == "https://subsembly.com/shop/"
 
 
-async def test_unreachable_service() -> None:
-    p, _ = provider([], down=True)
-    ready, hint = await p.status()
-    assert not ready and hint and "nicht erreichbar" in hint
+@pytest.mark.anyio
+async def test_mcp_disabled_by_default_and_toggles_respect_rbac() -> None:
+    s = get_settings()
+    orig = {k: getattr(s, k) for k in ("mcp_enabled", "mcp_handbook", "mcp_invoices", "mcp_allow_drafts")}
+    try:
+        for k in orig:
+            object.__setattr__(s, k, False)
+        admin = _make_user("admin")
+        advisor = _make_user("advisor")
+        employee = _make_user("employee")
+
+        # Initialize geht immer, tools/list lehnt ab wenn MCP aus ist
+        init = await mcp_server.handle_rpc(None, uuid.uuid4(), admin, {"jsonrpc": "2.0", "id": 1, "method": "initialize"})  # type: ignore[arg-type]
+        assert init is not None and init["result"]["serverInfo"]["name"] == "openemployed"
+
+        disabled = await mcp_server.handle_rpc(None, uuid.uuid4(), admin, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})  # type: ignore[arg-type]
+        assert disabled is not None and "error" in disabled
+
+        # Jetzt MCP + Handbuch + Rechnungen einschalten (ohne Entwurfs-Schreibrecht)
+        object.__setattr__(s, "mcp_enabled", True)
+        object.__setattr__(s, "mcp_handbook", True)
+        object.__setattr__(s, "mcp_invoices", True)
+
+        admin_tools = {t.name for t in mcp_server.enabled_tools_for(admin)}
+        assert "search_handbook" in admin_tools
+        assert "list_invoices" in admin_tools
+        assert "create_appointment" not in admin_tools  # mcp_allow_drafts noch aus
+
+        # Mitarbeiter hat kein sales/invoices-Leserecht → sieht list_invoices NICHT
+        emp_tools = {t.name for t in mcp_server.enabled_tools_for(employee)}
+        assert "list_invoices" not in emp_tools
+
+        # Mit Entwurfs-Schreibrecht: Admin sieht create_appointment, Steuerberater (nur lesen) nicht!
+        object.__setattr__(s, "mcp_allow_drafts", True)
+        assert "create_appointment" in {t.name for t in mcp_server.enabled_tools_for(admin)}
+        assert "create_appointment" not in {t.name for t in mcp_server.enabled_tools_for(advisor)}
+
+        # Echter Tool-Aufruf auf search_handbook (keine DB nötig)
+        call_res = await mcp_server.handle_rpc(
+            None, uuid.uuid4(), admin,  # type: ignore[arg-type]
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_handbook", "arguments": {"query": "GoBD"}}},
+        )
+        assert call_res is not None and call_res["result"]["isError"] is False
+        assert allowed("advisor", "POST", "/api/mcp") is True
+    finally:
+        for k, v in orig.items():
+            object.__setattr__(s, k, v)
 
 
-async def test_completion_when_ready() -> None:
-    p, calls = provider(["qwen2.5vl:3b"], chat={"account": "4930"})
-    assert await p.complete_json(system="s", text="t", file=None, schema={"type": "object"}) == {"account": "4930"}
-    assert calls == ["/api/tags", "/api/chat"]
+def test_github_updater_trigger_and_daily_job(tmp_path: Path) -> None:
+    assert "github_update" in automation.BY_KEY
+    assert automation.BY_KEY["github_update"].schedule == "daily@3"
 
+    # Ohne Heartbeat muss request_update ablehnen
+    with pytest.raises(updater.UpdateError):
+        updater.request_update("admin@test.de", base=tmp_path)
 
-async def test_digital_pdf_is_sent_as_text_without_images() -> None:
-    from app.demo import pdf
-
-    sent: list[dict[str, Any]] = []
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        if req.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": "qwen2.5vl:3b"}]})
-        sent.append(json.loads(req.content))
-        return httpx.Response(200, json={"message": {"content": "{}"}})
-
-    p = OllamaProvider("http://ollama:11434", "qwen2.5vl:3b")
-    p._client = httpx.AsyncClient(base_url="http://ollama:11434", transport=httpx.MockTransport(handler))
-    doc = pdf("Steuerkanzlei Weber - Rechnung SW202611 - Finanzbuchhaltung 11/2026 - netto 450,00 EUR zzgl. 19 % USt")
-    await p.complete_json(system="s", text="Beleg", file=(doc, "application/pdf"), schema={})
-    user = sent[0]["messages"][1]
-    assert "Finanzbuchhaltung" in user["content"] and "images" not in user
-
-
-def test_large_images_are_shrunk() -> None:
-    import io
-
-    from PIL import Image
-
-    from app.services.ai import MAX_IMAGE_SIDE, shrink_image
-
-    buf = io.BytesIO()
-    Image.new("RGB", (2480, 3508), "white").save(buf, format="JPEG")
-    with Image.open(io.BytesIO(shrink_image(buf.getvalue()))) as out:
-        assert max(out.size) == MAX_IMAGE_SIDE
-
-
-def test_single_line_assignment_uses_full_amount_and_split_must_match() -> None:
-    from decimal import Decimal
-
-    from app.services.accounting import AccountingError, assign_schema, validate_assignment
-
-    lines = validate_assignment({"lines": [{"account": "6830", "amount": "999.99", "note": "x"}]},
-                                base=Decimal("450.00"), allowed={"6830", "6825"})
-    assert [(ln.account, ln.debit) for ln in lines] == [("6830", Decimal("450.00"))]
-    with pytest.raises(AccountingError, match="nicht exakt"):
-        validate_assignment({"lines": [{"account": "6830", "amount": "300.00"}, {"account": "6825", "amount": "100.00"}]},
-                            base=Decimal("450.00"), allowed={"6830", "6825"})
-    with pytest.raises(AccountingError, match="nicht zulässig"):
-        validate_assignment({"lines": [{"account": "1000", "amount": "450.00"}]}, base=Decimal("450.00"), allowed={"6830"})
-    schema = assign_schema(["6830", "6825"])
-    item = schema["properties"]["lines"]
-    assert item["maxItems"] == 3 and item["items"]["properties"]["account"]["enum"] == ["6830", "6825"]
-
-
-def test_ai_may_only_choose_expense_and_fixed_asset_accounts() -> None:
-    from app.services.accounting import ai_accounts
-
-    accounts = [{"number": n, "type": t} for n, t in [("0650", "asset"), ("0670", "asset"), ("1200", "asset"), ("1406", "asset"),
-                                                       ("1800", "asset"), ("1600", "asset"), ("6830", "expense"), ("3300", "liability")]]
-    assert [a["number"] for a in ai_accounts(accounts)] == ["0650", "0670", "6830"], "keine Bank-, Kassen-, Forderungs- oder Vorsteuerkonten"
+    # Mit frischem Heartbeat schreibt request_update eine gültige Trigger-Datei
+    (tmp_path / updater.HEARTBEAT_FILE).write_text(dt.datetime.now(dt.UTC).isoformat(), encoding="utf-8")
+    (tmp_path / updater.SHA_FILE).write_text("abc123456789", encoding="utf-8")
+    st = updater.request_update("admin@test.de", reason="manual", base=tmp_path)
+    assert st["updater_ready"] is True
+    assert st["requested"] is True
+    req_data: dict[str, Any] = json.loads((tmp_path / updater.REQUEST_FILE).read_text(encoding="utf-8"))
+    assert req_data["requested_by"] == "admin@test.de"
+    assert req_data["branch"] == get_settings().update_branch

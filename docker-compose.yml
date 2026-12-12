@@ -109,27 +109,28 @@ services:
       DOCUMENSO_ADMIN_EMAIL: ${DOCUMENSO_ADMIN_EMAIL:-}
       DOCUMENSO_PUBLIC_URL: ${DOCUMENSO_PUBLIC_URL:-}
       DOCUMENSO_WEBHOOK_SECRET: ${DOCUMENSO_WEBHOOK_SECRET:?}
-      # KI-Belegerkennung und Kontierung (Claude) – nur auf Klick bzw. für das Belegpostfach
+      # KI & MCP: kein Ollama; feste MCP-Module unter System & Integrationen → KI & MCP einzeln einschaltbar
+      AI_PROVIDER: ${AI_PROVIDER:-none}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       EXTRACTION_MODEL: ${EXTRACTION_MODEL:-claude-opus-5-5}
-      # Bank: FinTS-Produkt-ID der Deutschen Kreditwirtschaft für den Abruf per Onlinebanking
+      MCP_ENABLED: ${MCP_ENABLED:-false}
+      # Banking: FinTS-Produkt-ID & Subsembly FINTS/Connect (auch im laufenden Betrieb in der App konfigurierbar)
       FINTS_PRODUCT_ID: ${FINTS_PRODUCT_ID:-}
-      # ELSTER (UStVA-Übertragung): ERiC nach secrets/eric legen, Hersteller-ID und Zertifikat (secrets/elster.pfx) hinterlegen
+      SUBSEMBLY_LOGIN: ${SUBSEMBLY_LOGIN:-}
+      SUBSEMBLY_TOKEN: ${SUBSEMBLY_TOKEN:-}
+      # ELSTER (UStVA-Übertragung): Hersteller-ID auch im laufenden Betrieb in der App eintragbar
       COMPANY_STATE: ${COMPANY_STATE:-NW}
       ERIC_HOME: ${ERIC_HOME:-/run/secrets/openemployed/eric}
       ELSTER_HERSTELLER_ID: ${ELSTER_HERSTELLER_ID:-}
       ELSTER_CERT_PATH: /run/secrets/openemployed/elster.pfx
       ELSTER_TEST_MODE: ${ELSTER_TEST_MODE:-true}
       TRADE_TAX_MULTIPLIER: ${TRADE_TAX_MULTIPLIER:-440}
-      # KI: "auto" = lokale KI (Ollama-Dienst unten), "anthropic" = Claude-API, "none" = aus
-      AI_PROVIDER: ${AI_PROVIDER:-auto}
-      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5vl:7b}
     volumes:
       - ./secrets:/run/secrets/openemployed:ro
       # Sicherungen nur lesend im Backend; Anforderung über separates Trigger-Volume
       - ${BACKUP_PATH:-./backups}:/backups:ro
       - backup-trigger:/backup-trigger
+      - update-trigger:/update-trigger
       # Archiv-Spiegelung auf Festplatte/NAS: Pfad auf dem Server (z. B. eingehängte USB-Platte /mnt/archiv)
       - ${ARCHIVE_EXPORT_PATH:-./exports}:/exports
     depends_on:
@@ -270,33 +271,6 @@ services:
       postgres:
         condition: service_healthy
 
-  # ─────────────────────── Lokale KI (Ollama + Qwen) ───────────────────────
-  # Läuft immer mit; das Modell wird beim ersten Start automatisch geladen (Volume ollama-data, nur einmal).
-  # Belegerkennung und KI-Kontierung laufen damit vollständig auf dem eigenen Server – keine Daten an Dritte.
-  # Modellwahl über OLLAMA_MODEL: qwen2.5vl:7b (Standard, ~6 GB, ≥ 12 GB RAM empfohlen) oder qwen2.5vl:3b (~3 GB, für 8 GB).
-  # Mit NVIDIA-GPU den deploy-Abschnitt einkommentieren (deutlich schneller).
-  ollama:
-    <<: *restart
-    image: ${OLLAMA_IMAGE:-ollama/ollama:0.12.6}
-    entrypoint: ["/bin/sh", "/entrypoint.sh"]
-    environment:
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5vl:7b}
-      OLLAMA_KEEP_ALIVE: 30m
-      OLLAMA_NUM_PARALLEL: 1
-      OLLAMA_MAX_LOADED_MODELS: 1
-    volumes:
-      - ./infra/ollama/entrypoint.sh:/entrypoint.sh:ro
-      - ollama-data:/root/.ollama
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 15s
-      timeout: 5s
-      retries: 10
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
-
 # Netzwerk: Standardnetz von Compose. Veröffentlicht werden nur Frontend, Backend und Documenso – und zwar
 # ausschließlich auf 127.0.0.1 (BIND_ADDRESS). Von außen erreichbar ist nur nginx auf dem Host (80/443).
 # Datenbank und Ledger haben keine Ports.
@@ -323,14 +297,26 @@ services:
     # sandbox: Verbindung zum Backend (intern); sandbox-egress: Internet für requests (interne Adressen blockt die Sandbox selbst)
     networks: [sandbox, sandbox-egress]
 
+  # ─────────────────────── Selbst-Updater (GitHub 1-Klick & täglich automatisch) ───────────────────────
+  # Isolierter Dienst: nur dieser Container hat Docker-Zugriff für Backup → git pull → Neubau → Migrationen.
+  updater:
+    <<: *restart
+    build: ./infra/updater
+    environment:
+      TZ: Europe/Berlin
+    volumes:
+      - .:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+      - update-trigger:/update-trigger
+
 networks:
   sandbox:
     internal: true
   sandbox-egress: {}
 
 volumes:
-  ollama-data:
   postgres-data:
   caddy-data:
   caddy-config:
   backup-trigger:
+  update-trigger:

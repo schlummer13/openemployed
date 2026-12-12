@@ -18,6 +18,8 @@ Gebucht wird nie automatisch. **Bereit zum Buchen** zeigt Belege, bei denen alle
 werden sie gebucht. Hinweise erscheinen bei Auffälligkeiten, etwa wenn ein Betrag stark vom üblichen Wert des Lieferanten
 abweicht oder ein Gegenstand über 800 € netto als Anlagegut gelten könnte.
 
-## Die KI
-Die KI läuft lokal auf eurem Server (Ollama mit Qwen 2.5 VL) und liest nur aus: Lieferant, Datum, Beträge, Steuer, Rechnungsnummer.
-Die Kontierung kommt aus euren Lieferanten-Regeln. Ohne KI funktioniert alles weiter – ihr tragt die Werte dann selbst ein.
+## KI & feste MCP-Module
+E-Rechnungen (ZUGFeRD/XRechnung) werden immer deterministisch und ohne KI ausgelesen. Für externe KI-Assistenten
+(Claude, Cursor, Antigravity, n8n …) stehen unter **System & Integrationen → KI & MCP-Server** sechs feste MCP-Module
+bereit, die sich einzeln ein- und ausschalten lassen. Die Kontierung kommt aus euren Lieferanten-Regeln; ohne KI
+funktioniert alles vollständig weiter.

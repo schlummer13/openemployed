@@ -1048,19 +1048,27 @@ async def sync_connection_detached(
 async def sync_all_detached(
     engine: Any, ledger: Any, tenant_id: UUID, actor: str, *, days: int = 30
 ) -> dict[str, Any]:
-    """Synchronisiert alle Open-Banking-Verbindungen ohne gehaltene DB-Transaktionen während externer HTTP-Aufrufe (B1)."""
+    """Synchronisiert alle Open-Banking- und Subsembly-FINTS/Connect-Verbindungen ohne gehaltene DB-Transaktion (B1)."""
+    from app.services import fints_bank
+
     async with engine.connect() as conn:
-        ids = [
-            r[0]
-            for r in await conn.execute(
-                text("SELECT id FROM bank_connections WHERE tenant_id = :t AND kind IN ('enable_banking', 'gocardless', 'wise')"),
+        rows = (
+            await conn.execute(
+                text(
+                    "SELECT id, kind FROM bank_connections "
+                    "WHERE tenant_id = :t AND kind IN ('enable_banking', 'gocardless', 'wise', 'fints_connect')"
+                ),
                 {"t": tenant_id},
             )
-        ]
-    summary: dict[str, Any] = {"connections": len(ids), "synced": 0, "new": 0, "auto_matched": 0, "errors": []}
-    for cid in ids:
+        ).mappings().all()
+    summary: dict[str, Any] = {"connections": len(rows), "synced": 0, "new": 0, "auto_matched": 0, "errors": []}
+    for row in rows:
+        cid = row["id"]
         try:
-            r = await sync_connection_detached(engine, ledger, tenant_id, cid, actor, days=days)
+            if row["kind"] == "fints_connect":
+                r = await fints_bank.sync_fints_connect_detached(engine, ledger, tenant_id, cid, actor, days=days)
+            else:
+                r = await sync_connection_detached(engine, ledger, tenant_id, cid, actor, days=days)
             summary["synced"] += 1
             summary["new"] += int(r.get("new", 0))
             summary["auto_matched"] += int(r.get("auto_matched", 0))

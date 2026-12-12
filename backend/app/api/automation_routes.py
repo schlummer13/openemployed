@@ -163,9 +163,22 @@ async def put_finance_settings(request: Request, data: FinanceSettingsIn, user: 
 @router.get("/ai/status")
 async def ai_status(request: Request, _u: CurrentUser) -> Any:
     from app.core.config import get_settings
+    from app.services import mcp_server, settings_store
 
+    async def fn(conn: Any) -> Any:
+        await settings_store.ensure_fresh(conn, get_settings().tenant_id)
+        return mcp_server.mcp_status()
+
+    mcp = await run(request, fn)
     provider = getattr(request.app.state, "ai", None)
     s = get_settings()
     ready, hint = await provider.status() if provider is not None else (False, None)
-    return {"active": provider is not None, "ready": ready, "hint": hint, "label": provider.label if provider else None,
-            "kind": provider.kind if provider else None, "configured_provider": s.ai_provider, "ollama_model": s.ollama_model}
+    return {
+        "active": provider is not None,
+        "ready": ready,
+        "hint": hint,
+        "label": provider.label if provider else None,
+        "kind": provider.kind if provider else None,
+        "configured_provider": s.ai_provider,
+        "mcp": mcp,
+    }

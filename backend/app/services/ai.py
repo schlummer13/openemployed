@@ -1,23 +1,17 @@
-"""KI-Anbieter für Belegerkennung und Kontierung – austauschbar.
+"""KI-Anbieter für optionale Belegerkennung – ohne Ollama (KI erfolgt primär über zuschaltbare MCP-Module).
 
-- ``ollama`` (empfohlen): lokale KI auf eigener Hardware (z. B. Qwen2.5-VL 7B über Ollama). Keine Kosten je Beleg,
-  keine Daten verlassen den eigenen Server. Strukturierte Ausgabe per JSON-Schema (Ollama ``format``).
-- ``anthropic``: Claude über die Anthropic-API (optional).
-- ``none``: ohne KI – E-Rechnungen werden trotzdem deterministisch gelesen, alles andere manuell.
-
-Alle Anbieter liefern nur Vorschläge; Prüfung und Buchung erfolgen im Code nach festen Regeln.
+- ``none`` (Standard): keine eingebaute KI – E-Rechnungen (ZUGFeRD/XRechnung) werden immer deterministisch gelesen;
+  externe KI-Assistenten lassen sich über feste, einzeln zuschaltbare MCP-Module (/api/mcp) verbinden.
+- ``anthropic``: optionale Belegerkennung per Claude-API (nur auf ausdrückliche Aktivierung).
 """
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import io
 import json
 import logging
 from typing import Any, Protocol, cast
-
-import httpx
 
 log = logging.getLogger("openemployed.ai")
 
@@ -38,8 +32,7 @@ class AIProvider(Protocol):
     async def status(self) -> tuple[bool, str | None]: ...
 
 
-MAX_IMAGE_SIDE = 1024  # Bildmodelle auf CPU: längste Seite begrenzen (Qwen 2.5 VL ≈ 1 Token je 28×28 px)
-MIN_PDF_TEXT = 80  # ab so viel extrahiertem Text gilt ein PDF als digital (kein Scan) → nur Text an das Modell
+MAX_IMAGE_SIDE = 1024
 
 
 def shrink_image(data: bytes, max_side: int = MAX_IMAGE_SIDE) -> bytes:
@@ -69,7 +62,7 @@ def extract_pdf_text(content: bytes, max_pages: int = 20) -> str:
 
 
 def render_pdf_images(content: bytes, max_pages: int = 3) -> list[bytes]:
-    """Rendert PDF-Seiten als PNG-Bilder (nur für Scans/Bildmodelle)."""
+    """Rendert PDF-Seiten als PNG-Bilder."""
     images: list[bytes] = []
     try:
         import pypdfium2 as pdfium
@@ -88,72 +81,8 @@ def render_pdf_images(content: bytes, max_pages: int = 3) -> list[bytes]:
 
 
 def pdf_to_text_and_images(content: bytes, max_pages: int = 3) -> tuple[str, list[bytes]]:
-    """Text aus PDF (für textbasierte PDFs) und PNG-Seitenbilder (für Scans/lokale Bildmodelle)."""
+    """Text aus PDF und PNG-Seitenbilder."""
     return extract_pdf_text(content, max_pages=max_pages), render_pdf_images(content, max_pages=max_pages)
-
-
-class OllamaProvider:
-    kind = "ollama"
-
-    def __init__(self, base_url: str, model: str, timeout: float = 300.0) -> None:
-        self.model = model
-        self._client = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout)
-
-    @property
-    def label(self) -> str:
-        return f"Lokale KI ({self.model})"
-
-    async def aclose(self) -> None:
-        await self._client.aclose()
-
-    async def status(self) -> tuple[bool, str | None]:
-        """(bereit, Hinweis) – das Modell wird beim ersten Start des Ollama-Dienstes automatisch geladen."""
-        try:
-            resp = await self._client.get("/api/tags", timeout=5)
-            resp.raise_for_status()
-            names = {m.get("name") for m in resp.json().get("models", [])}
-        except (httpx.HTTPError, ValueError):
-            return False, "Lokale KI startet noch oder ist nicht erreichbar."
-        if self.model in names or f"{self.model}:latest" in names:
-            return True, None
-        return False, f"Das Modell {self.model} wird gerade heruntergeladen (einmalig, einige Minuten)."
-
-    async def complete_json(self, *, system: str, text: str, file: tuple[bytes, str] | None, schema: dict[str, Any]) -> dict[str, Any]:
-        ready, hint = await self.status()
-        if not ready:
-            raise AIError(hint or "Lokale KI nicht bereit")
-        images: list[str] = []
-        prompt = text
-        if file is not None:
-            data, mime = file
-            if mime == "application/pdf":
-                pdf_text = await asyncio.to_thread(extract_pdf_text, data, 2)
-                if len(pdf_text) >= MIN_PDF_TEXT:
-                    # digitales PDF: der Text reicht und spart das komplette Seiten-Rendering
-                    prompt = f"{text}\n\nText des Dokuments:\n{pdf_text[:20000]}"
-                else:
-                    pages = await asyncio.to_thread(render_pdf_images, data, 2)
-                    images = [base64.b64encode(p).decode("ascii") for p in pages]
-            elif mime in ("image/png", "image/jpeg"):
-                shrunk = await asyncio.to_thread(shrink_image, data)
-                images = [base64.b64encode(shrunk).decode("ascii")]
-        # num_predict begrenzt die Antwortlänge: kleine Modelle können sonst bis zum Timeout weiterschreiben
-        options = {"temperature": 0, "num_predict": 768, "repeat_penalty": 1.1}
-        body = {"model": self.model, "stream": False, "format": schema, "options": options,
-                "messages": [{"role": "system", "content": system + " Antworte ausschließlich mit JSON nach dem vorgegebenen Schema."},
-                             {"role": "user", "content": prompt, **({"images": images} if images else {})}]}
-        try:
-            resp = await self._client.post("/api/chat", json=body)
-        except httpx.HTTPError as exc:
-            raise AIError(f"Lokale KI nicht erreichbar ({type(exc).__name__}) – läuft der Ollama-Dienst?") from exc
-        if resp.status_code == 404:
-            raise AIError(f"Modell {self.model} ist noch nicht geladen – bitte in einigen Minuten erneut versuchen")
-        if resp.status_code >= 400:
-            raise AIError(f"Lokale KI meldet Fehler {resp.status_code}: {resp.text[:200]}")
-        try:
-            return cast(dict[str, Any], json.loads(resp.json()["message"]["content"]))
-        except (KeyError, ValueError) as exc:
-            raise AIError("Antwort der lokalen KI ist kein gültiges JSON") from exc
 
 
 class AnthropicProvider:
@@ -212,11 +141,6 @@ class AnthropicProvider:
 
 
 def build_provider(settings: Any) -> AIProvider | None:
-    kind = settings.ai_provider
-    if kind == "auto":
-        kind = "ollama" if settings.ollama_url else "anthropic" if settings.anthropic_api_key.get_secret_value() else "none"
-    if kind == "ollama" and settings.ollama_url:
-        return OllamaProvider(settings.ollama_url, settings.ollama_model)
-    if kind == "anthropic" and settings.anthropic_api_key.get_secret_value():
+    if settings.ai_provider == "anthropic" and settings.anthropic_api_key.get_secret_value():
         return AnthropicProvider(settings.anthropic_api_key.get_secret_value(), settings.extraction_model)
     return None

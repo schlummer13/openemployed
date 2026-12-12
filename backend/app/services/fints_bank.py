@@ -26,6 +26,12 @@ from app.services.bank_formats import _from_mt940
 
 TTL_SECONDS = 300
 
+# Subsembly FINTS/Connect (https://subsembly.com/shop/ & https://fintsconnect.com/)
+FINTS_CONNECT_BANK_CODE = "92020000"
+FINTS_CONNECT_SERVER_URL = "https://banksapi.io/fints"
+FINTS_CONNECT_SHOP_URL = "https://subsembly.com/shop/"
+FINTS_CONNECT_PORTAL_URL = "https://fintsconnect.com/"
+
 
 @dataclass
 class _Pending:
@@ -93,7 +99,9 @@ def start(params: dict[str, Any], factory: ClientFactory = _default_factory) -> 
 
     _purge()
     if not params.get("product_id"):
-        raise BankError("FinTS-Produkt-ID fehlt (FINTS_PRODUCT_ID) – bei der Deutschen Kreditwirtschaft registrieren")
+        raise BankError(
+            "FinTS-Produkt-ID fehlt – bitte unter System & Integrationen → Banking & FINTS/Connect eintragen"
+        )
     client = factory(params)
     _choose_tan(client)
     try:
@@ -206,5 +214,104 @@ async def pop_pending_db(
 
 def default_range(today: dt.date, days: int = 30) -> tuple[dt.date, dt.date]:
     return today - dt.timedelta(days=days), today
+
+
+def subsembly_status() -> dict[str, Any]:
+    """Status der Subsembly FINTS/Connect-Konfiguration (inkl. FinTS-Produkt-ID)."""
+    from app.core.config import get_settings
+
+    s = get_settings()
+    return {
+        "fints_product_id": bool(s.fints_product_id),
+        "token_configured": bool(s.subsembly_token.get_secret_value()),
+        "login_configured": bool(s.subsembly_login),
+        "ready": bool(s.fints_product_id),
+        "bank_code": FINTS_CONNECT_BANK_CODE,
+        "server_url": FINTS_CONNECT_SERVER_URL,
+        "shop_url": FINTS_CONNECT_SHOP_URL,
+        "portal_url": FINTS_CONNECT_PORTAL_URL,
+    }
+
+
+async def sync_fints_connect_detached(
+    engine: Any,
+    ledger: Any,
+    tenant_id: UUID,
+    connection_id: UUID,
+    actor: str,
+    *,
+    days: int = 90,
+) -> dict[str, Any]:
+    """Ruft Umsätze über Subsembly FINTS/Connect (BLZ 92020000 / banksapi.io/fints) ohne offene DB-Transaktion ab."""
+    import asyncio
+
+    from app.core.config import get_settings
+    from app.services import bank as bk
+    from app.services import settings_store
+    from app.services.invoices import today_berlin
+    from app.services.masterdata import NotFoundError
+
+    async with engine.connect() as conn:
+        await settings_store.ensure_fresh(conn, get_settings().tenant_id)
+        rec = (
+            await conn.execute(
+                text(
+                    "SELECT id, label, kind, bank_code, server_url, login_name, iban, credentials_enc "
+                    "FROM bank_connections WHERE tenant_id = :t AND id = :id"
+                ),
+                {"t": tenant_id, "id": connection_id},
+            )
+        ).mappings().one_or_none()
+    if rec is None:
+        raise NotFoundError("Bankverbindung nicht gefunden")
+    if str(rec["kind"]) != "fints_connect":
+        raise BankError("Diese Bankverbindung ist kein Subsembly FINTS/Connect-Zugang")
+
+    s = get_settings()
+    if not s.fints_product_id:
+        raise BankError(
+            "FinTS-Produkt-ID fehlt – bitte unter System & Integrationen → Banking & FINTS/Connect eintragen"
+        )
+    pin = ""
+    if rec["credentials_enc"]:
+        creds = decrypt(str(rec["credentials_enc"]))
+        pin = str(creds.get("token") or creds.get("pin") or "")
+    if not pin:
+        pin = s.subsembly_token.get_secret_value()
+    if not pin:
+        raise BankError(
+            "Subsembly FINTS/Connect Token/PIN fehlt – bitte in der Verbindung oder unter System & Integrationen hinterlegen"
+        )
+    login = str(rec["login_name"] or s.subsembly_login or "").strip()
+    if not login:
+        raise BankError("FINTS/Connect Benutzerkennung fehlt")
+
+    today = today_berlin()
+    start_date, end_date = default_range(today, min(max(days, 1), 365))
+    params = {
+        "bank_code": str(rec["bank_code"] or FINTS_CONNECT_BANK_CODE),
+        "server_url": str(rec["server_url"] or FINTS_CONNECT_SERVER_URL),
+        "login": login,
+        "iban": str(rec["iban"] or ""),
+        "pin": pin,
+        "product_id": s.fints_product_id,
+        "start": start_date,
+        "end": end_date,
+    }
+    result = await asyncio.to_thread(start, params)
+    if result["status"] != "ok":
+        raise BankError(
+            "FINTS/Connect verlangt eine Freigabe (SCA) – bitte kurz im FINTS/Connect PSD2-Portal "
+            f"({FINTS_CONNECT_PORTAL_URL}) erneuern und erneut abrufen."
+        )
+    async with engine.begin() as conn:
+        stats: dict[str, Any] = dict(await bk.store(conn, tenant_id, result["rows"], "fints_connect", actor))
+        stats["auto_matched"] = await bk.auto_match(conn, ledger, tenant_id, actor, today)
+        await conn.execute(
+            text("UPDATE bank_connections SET last_sync_at = now() WHERE tenant_id = :t AND id = :id"),
+            {"t": tenant_id, "id": connection_id},
+        )
+    return {"status": "ok", "connection_id": str(connection_id), "label": rec["label"], "provider": "subsembly"} | stats
+
 
 

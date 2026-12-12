@@ -3,7 +3,7 @@
 # - pg_dump im Custom-Format für openemployed (inkl. Ledger-Schema) und Documenso
 # - Prüfung jeder Sicherung mit pg_restore --list, SHA-256-Prüfsumme
 # - Aufbewahrung: 30 tägliche, 12 monatliche (1. des Monats), 10 jährliche (1. Januar)
-# - Eine Kopie außer Haus (z. B. Netcup Storage Box per rsync) richtet ihr zusätzlich ein (docs/betrieb.md).
+# - Eine Kopie außer Haus (z. B. externer SFTP-/RSync-Speicher) richtet ihr zusätzlich ein (docs/betrieb.md).
 set -eu
 BACKUP_DIR=/backups
 TRIGGER_DIR="${BACKUP_TRIGGER_DIR:-/backup-trigger}"

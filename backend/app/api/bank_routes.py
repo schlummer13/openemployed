@@ -41,7 +41,13 @@ def _guard(fn: Any) -> Any:
 
 @router.get("/transactions")
 async def transactions(request: Request, _u: CurrentUser) -> Any:
-    data = await run(request, lambda conn: bk.suggestions(conn, tenant(), today_berlin()))
+    from app.services import settings_store
+
+    async def fn(conn: Any) -> Any:
+        await settings_store.ensure_fresh(conn, get_settings().tenant_id)
+        return await bk.suggestions(conn, tenant(), today_berlin())
+
+    data = await run(request, fn)
     data["fints_ready"] = bool(get_settings().fints_product_id)
     return jsonable_encoder(to_ledger_payload(data))
 
@@ -125,11 +131,22 @@ class FintsTanIn(BaseModel):
     tan: str = Field(default="", max_length=50)
 
 
+class SubsemblyConnectIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    label: str = Field(min_length=1, max_length=100)
+    iban: str = Field(pattern=r"^[A-Z]{2}[0-9]{2}[A-Z0-9 ]{10,32}$")
+    login_name: str | None = Field(default=None, max_length=120)
+    token: str | None = Field(default=None, max_length=300)
+
+
 @router.get("/connections")
 async def list_connections(request: Request, _u: CurrentUser) -> Any:
     from sqlalchemy import text
 
+    from app.services import fints_bank, settings_store
+
     async def fn(conn: Any) -> Any:
+        await settings_store.ensure_fresh(conn, get_settings().tenant_id)
         rows = await conn.execute(text(
             "SELECT id, label, kind, provider, aspsp_name, aspsp_country, psu_type, bank_code, server_url, login_name, "
             "iban, consent_valid_until, last_sync_at FROM bank_connections WHERE tenant_id = :t ORDER BY label"),
@@ -143,8 +160,50 @@ async def list_connections(request: Request, _u: CurrentUser) -> Any:
         "connections": jsonable_encoder(data["connections"]),
         "expiring": jsonable_encoder(data["expiring"]),
         "fints_ready": bool(get_settings().fints_product_id),
+        "subsembly": fints_bank.subsembly_status(),
         "open_banking": ob.status(),
     }
+
+
+@router.post("/subsembly/connect", status_code=201)
+async def connect_subsembly(request: Request, data: SubsemblyConnectIn, user: CurrentUser) -> Any:
+    """Verbindet ein Konto über Subsembly FINTS/Connect (BLZ 92020000, https://banksapi.io/fints)."""
+    from sqlalchemy import text
+
+    from app.services import audit, fints_bank, settings_store
+    from app.services.archive_sync import encrypt
+
+    async def fn(conn: Any) -> Any:
+        await settings_store.ensure_fresh(conn, get_settings().tenant_id)
+        s = get_settings()
+        login = (data.login_name or s.subsembly_login or "").strip()
+        token = (data.token or s.subsembly_token.get_secret_value() or "").strip()
+        if not login:
+            raise bk.BankError("Bitte Benutzerkennung aus dem FINTS/Connect-Portal angeben (oder in System & Integrationen speichern)")
+        if not token:
+            raise bk.BankError("Bitte Subsembly FINTS/Connect Token/PIN angeben (oder in System & Integrationen speichern)")
+        cred_enc = encrypt({"token": token})
+        iban_clean = data.iban.replace(" ", "").upper()
+        cid = await conn.scalar(
+            text(
+                "INSERT INTO bank_connections (tenant_id, label, kind, provider, aspsp_name, aspsp_country, "
+                "bank_code, server_url, login_name, iban, credentials_enc, created_by) "
+                "VALUES (:t, :l, 'fints_connect', 'subsembly', 'Subsembly FINTS/Connect', 'DE', :bc, :url, :login, :iban, :cred, :by) "
+                "RETURNING id"
+            ),
+            {
+                "t": tenant(), "l": data.label, "bc": fints_bank.FINTS_CONNECT_BANK_CODE,
+                "url": fints_bank.FINTS_CONNECT_SERVER_URL, "login": login, "iban": iban_clean,
+                "cred": cred_enc, "by": user.email,
+            },
+        )
+        await audit.record(
+            conn, tenant_id=tenant(), actor=user.email, action="bank.subsembly_connected",
+            entity_type="bank_connection", entity_id=cid, after={"label": data.label, "iban": iban_clean},
+        )
+        return {"id": str(cid), "label": data.label, "provider": "subsembly", "iban": iban_clean}
+
+    return await run(request, _guard(fn))
 
 
 @router.post("/connections", status_code=201)
@@ -340,14 +399,34 @@ async def open_banking_wise(request: Request, data: WiseConnectIn, user: Current
 
 @router.post("/connections/{connection_id}/sync")
 async def sync_open_banking(request: Request, connection_id: UUID, user: CurrentUser, data: SyncIn | None = None) -> Any:
+    from sqlalchemy import text
+
+    from app.services import fints_bank, settings_store
     from app.services.masterdata import NotFoundError
 
     ledger = request.app.state.ledger
     days = data.days if data else 90
-    try:
-        res = await ob.sync_connection_detached(
-            request.app.state.engine, ledger, tenant(), connection_id, user.email, days=days,
+
+    async def _kind(conn: Any) -> str | None:
+        await settings_store.ensure_fresh(conn, get_settings().tenant_id)
+        val = await conn.scalar(
+            text("SELECT kind FROM bank_connections WHERE tenant_id = :t AND id = :id"),
+            {"t": tenant(), "id": connection_id},
         )
+        return str(val) if val is not None else None
+
+    kind = await run(request, _kind)
+    if kind is None:
+        raise HTTPException(status_code=404, detail="Bankverbindung nicht gefunden")
+    try:
+        if kind == "fints_connect":
+            res = await fints_bank.sync_fints_connect_detached(
+                request.app.state.engine, ledger, tenant(), connection_id, user.email, days=days,
+            )
+        else:
+            res = await ob.sync_connection_detached(
+                request.app.state.engine, ledger, tenant(), connection_id, user.email, days=days,
+            )
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except bk.BankError as exc:

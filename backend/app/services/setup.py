@@ -48,18 +48,18 @@ async def status(conn: AsyncConnection, tenant_id: UUID, today: dt.date, ai_read
          "done": sup["total"] > 0 and sup["review"] == 0 and sup["ruled"] > 0,
          "hint": f"{sup['ruled']} von {sup['total']} Lieferanten mit Standardkonto" + (f", {sup['review']} neu" if sup["review"] else ""),
          "href": "/belege"},
-        {"key": "bank", "label": "Bankkonto angebunden", "done": bool(bank), "hint": "Kontoauszug-Import oder Onlinebanking (FinTS)",
-         "href": "/buchhaltung"},
+        {"key": "bank", "label": "Bankkonto angebunden", "done": bool(bank),
+         "hint": "Subsembly FINTS/Connect, Open Banking, Wise oder Kontoauszug-Import", "href": "/buchhaltung?tab=bank"},
         {"key": "fints", "label": "FinTS-Produkt-ID hinterlegt", "done": bool(s.fints_product_id),
-         "hint": "Bei der Deutschen Kreditwirtschaft beantragen, dann FINTS_PRODUCT_ID in der .env", "href": None},
+         "hint": "Unter System & Integrationen → Banking & FINTS/Connect eintragbar", "href": "/einstellungen/system?group=bank"},
         {"key": "google_login", "label": "Anmeldeverfahren eingerichtet",
          "done": (s.google_login_configured or s.microsoft_login_configured or s.oidc_login_configured or s.auth_password_enabled)
          and not s.dev_login_enabled,
          "hint": "Google, Microsoft, OIDC oder E-Mail + Passwort; Entwickler-Anmeldung abschalten", "href": "/einstellungen/system"},
         {"key": "mail", "label": "E-Mail-Versand eingerichtet", "done": s.mail_configured and s.mail_auth_mode != "local",
          "hint": "Microsoft 365, Google, IONOS, STRATO … statt Test-Postfach", "href": "/einrichtung"},
-        {"key": "ai", "label": "Lokale KI für die Belegerkennung bereit", "done": ai_ready, "hint": "Ollama mit Qwen 2.5 VL",
-         "href": "/automatisierungen"},
+        {"key": "ai", "label": "KI & MCP-Module konfiguriert (optional)", "done": bool(s.mcp_enabled or ai_ready),
+         "hint": "Feste MCP-Module einzeln zuschaltbar unter System & Integrationen → KI & MCP", "href": "/einstellungen/system?group=ai"},
     ]
     for key, (label, hint) in MANUAL.items():
         f = flags.get(key)

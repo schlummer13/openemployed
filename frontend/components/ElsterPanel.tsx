@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "./Feedback";
 import { Icon } from "./Icon";
@@ -64,7 +65,13 @@ export function ElsterPanel({ spec, locked }: { spec: string; locked: boolean })
           <Button variant="primary" onClick={() => void send()} disabled={busy || !ready || !locked}>Senden</Button>
         </div>
       </div>
-      {!ready && <p className="mt-3 text-xs text-slate-500">Einrichtung: kostenlose Registrierung im ELSTER-Entwicklerbereich (Hersteller-ID), ERiC nach <code>secrets/eric</code>, Organisationszertifikat als <code>secrets/elster.pfx</code> – Details in docs/betrieb.md. Bis dahin Kennzahlen in „Mein ELSTER“ übertragen.</p>}
+      {!ready && (
+        <p className="mt-3 text-xs text-slate-500">
+          Einrichtung: ELSTER-Hersteller-ID direkt im laufenden Betrieb unter{" "}
+          <Link href="/einstellungen/system?group=tax" className="font-medium text-brand-700 underline dark:text-brand-300">System &amp; Integrationen → Steuern &amp; ELSTER</Link>{" "}
+          hinterlegen, ERiC nach <code>secrets/eric</code> und Organisationszertifikat als <code>secrets/elster.pfx</code> ablegen. Bis dahin Kennzahlen in „Mein ELSTER“ übertragen.
+        </p>
+      )}
       {data.history.length > 0 && (
         <ul className="mt-3 space-y-1 border-t border-slate-100 pt-3 text-xs dark:border-white/5">
           {data.history.map((h) => (

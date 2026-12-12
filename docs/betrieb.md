@@ -8,10 +8,8 @@ auf demselben Server mitläuft:
 
 | Betriebsprofil | CPU | RAM | Speicher (SSD/NVMe) | Geeignet für |
 |---|---|---|---|---|
-| **Minimum (ohne lokale KI, `AI_PROVIDER=none`)** | 2 vCPU | 4 GB | 40 GB | Solo-Selbstständige & kleine Teams, regelbasierte Buchung + E-Rechnungen |
-| **Empfohlen (zuverlässiger Dauerbetrieb)** | 4 vCPU | 8 GB | 100 GB | Produktivbetrieb mit Documenso, automatischen Backups & mehreren Nutzern |
-| **Mit lokaler KI auf CPU (`qwen2.5vl:3b`)** | 8 vCPU | 16 GB | 150+ GB | Lokale Belegerkennung ohne GPU (1–3 min je Scan/PDF) |
-| **Mit lokaler KI schnell (`qwen2.5vl:7b`)** | 8+ vCPU + GPU (≥ 12 GB VRAM) | 16–24 GB | 250+ GB | Hohes Belegaufkommen in wenigen Sekunden je Beleg |
+| **Minimum (Solo / kleines Team)** | 2 vCPU | 4 GB | 40 GB | Zuverlässiger Betrieb inkl. E-Rechnungen, Banking, MCP-Modulen & Backups |
+| **Empfohlen (Dauerbetrieb)** | 4 vCPU | 8 GB | 100 GB | Produktivbetrieb mit Documenso, automatischen GitHub-Updates & Reserven |
 
 Weitere Voraussetzungen für den Produktivbetrieb:
 - **Netzwerk & Domain:** feste öffentliche IPv4-/IPv6-Adresse, eigene Domain mit DNS-Records (`app`, `portal`, `sign`) und TLS-Zertifikate (z. B. über Let's Encrypt).
@@ -71,7 +69,19 @@ docker compose up -d --build
 docker compose ps                 # alle Dienste „healthy“
 ```
 
-## 2. Updates
+## 2. Updates (automatisch & 1-Klick über GitHub)
+
+OpenEmployed prüft **einmal täglich um 03:00 Uhr** (direkt nach der nächtlichen Sicherung) automatisch auf GitHub, ob eine
+neue Version vorliegt, und spielt sie bei aktiviertem Auto-Update selbstständig ein. Unter **System & Integrationen →
+Version & Sicherung** lässt sich die Prüfung und das Update jederzeit auch per Klick auslösen oder das Auto-Update ein-/ausschalten.
+
+Der separate Container `updater` führt dabei sicher nacheinander aus:
+1. Vollständige Datenbanksicherung (`backup.sh now`)
+2. `git pull --ff-only` vom konfigurierten GitHub-Branch
+3. Container-Neubau (`docker compose up -d --build --remove-orphans`)
+4. Datenbank-Migrationen (`alembic upgrade head`)
+
+Alternativ manuell auf der Kommandozeile:
 
 ```bash
 cd /opt/openemployed
@@ -143,30 +153,24 @@ eigenen Ordner sortieren oder eine eigene Adresse (z. B. belege@…) als `MAIL_I
 Signatur-Mails (Documenso) laufen über eigenes SMTP (`DOCUMENSO_SMTP_*`); Documenso kann kein OAuth – bei Microsoft 365
 ein SMTP-Relay (z. B. Brevo, Mailjet) oder ein separates Postfach eines anderen Anbieters verwenden.
 
-## 4. Lokale KI (empfohlen statt Cloud-KI)
+## 4. KI & feste MCP-Module (kein Ollama)
 
-Die Belegerkennung und Kontierung läuft mit einem offenen Vision-Sprachmodell auf eigener Hardware (Ollama).
-Kosten je Beleg: 0 €. Keine Belegdaten verlassen das Unternehmen (kein Auftragsverarbeitungsvertrag nötig).
+OpenEmployed verzichtet bewusst auf eine ressourcenintensive lokale Ollama-Instanz. Stattdessen stehen unter
+**System & Integrationen → KI & MCP-Server** sechs feste, kuratierte **MCP-Module** (Model Context Protocol, `POST /api/mcp`)
+bereit, die die Geschäftsführung im laufenden Betrieb einzeln ein- oder ausschalten kann (standardmäßig alle aus):
 
-| Hardware | Modell | Dauer je Beleg (ca.) | Hinweis |
-|---|---|---|---|
-| Mac mini M4 / M4 Pro, 24 GB | `qwen2.5vl:7b` | 5–15 s | leise, ~10 W, im Büro per VPN/Tailscale erreichbar |
-| PC mit NVIDIA RTX 3060 12 GB / 4060 Ti 16 GB | `qwen2.5vl:7b` | 3–8 s | `deploy`-Abschnitt in docker-compose einkommentieren |
-| CPU-Server ohne GPU (8 vCPU, ≥ 16 GB RAM) | `qwen2.5vl:3b` | 1–3 min | funktioniert, aber langsam – für wenige Belege ausreichend |
+- **Rechnungen, Kunden & Kalender** (`mcp_invoices`)
+- **Belege & Lieferanten** (`mcp_receipts`)
+- **Buchhaltung, BWA & Bank** (`mcp_accounting`)
+- **Steuern, UStVA & EÜR** (`mcp_taxes`)
+- **Lohn & Personal** (`mcp_payroll`, sensibel)
+- **Handbuch & Archiv-Suche** (`mcp_handbook`)
+- **Entwürfe anlegen** (`mcp_allow_drafts` – GoBD-Festschreibung, Storno, Lohnfreigabe und SEPA bleiben technisch gesperrt)
 
-**Eingebaut:** Der Dienst `ollama` startet mit `docker compose up -d` automatisch und lädt das Modell aus
-`OLLAMA_MODEL` beim ersten Start selbst herunter (einmalig, 3–6 GB, liegt danach im Volume `ollama-data`).
-Bis der Download fertig ist, zeigt **Automatisierungen → KI für Belege** „lädt“; danach „bereit“.
-
-| `.env` | Wirkung |
-|---|---|
-| `OLLAMA_MODEL=qwen2.5vl:7b` | Standard, beste Qualität – Server mit ≥ 12 GB RAM für die KI |
-| `OLLAMA_MODEL=qwen2.5vl:3b` | kleiner, für Server/Rechner mit 8 GB RAM |
-| `OLLAMA_URL=http://<mac-mini>:11434` | stattdessen KI auf separater Hardware nutzen (eingebauter Dienst bleibt ungenutzt) |
-| `AI_PROVIDER=none` | KI abschalten (Belege werden regelbasiert gebucht) |
-
-Modellwechsel: `OLLAMA_MODEL` ändern und `docker compose up -d ollama backend` – das neue Modell wird automatisch
-geladen. Download-Fortschritt: `docker compose logs -f ollama`. E-Rechnungen (XRechnung/ZUGFeRD) werden immer ohne KI gelesen.
+Externe KI-Clients (Claude, Cursor, Antigravity, n8n …) verbinden sich mit einem normalen OpenEmployed-API-Schlüssel
+(`Authorization: Bearer sl_…`), sodass alle Rollenrechte automatisch gelten. E-Rechnungen (XRechnung/ZUGFeRD) werden immer
+deterministisch ohne KI ausgelesen. Optional lässt sich für PDF-Belege zusätzlich die Claude-API (`AI_PROVIDER=anthropic`)
+einschalten.
 
 ## 5. ELSTER (Umsatzsteuer-Voranmeldung direkt übermitteln)
 

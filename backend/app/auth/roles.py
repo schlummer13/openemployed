@@ -42,7 +42,7 @@ BUILTIN: dict[str, dict[str, str]] = {
 PATH_AREAS: tuple[tuple[str, str], ...] = (
     ("/api/reports/prepayments", "taxes"), ("/api/reports/zm", "taxes"), ("/api/reports/vat-extension", "taxes"),
     ("/api/reports", "reports"), ("/api/year-end", "reports"), ("/api/finance", "reports"), ("/api/branches", "reports"),
-    ("/api/dashboard", "dashboard"), ("/api/inbox", "dashboard"),
+    ("/api/dashboard", "dashboard"), ("/api/inbox", "dashboard"), ("/api/mcp", "dashboard"),
     ("/api/crm", "sales"), ("/api/customers", "sales"), ("/api/products", "sales"), ("/api/offers", "sales"), ("/api/contracts", "sales"),
     ("/api/appointments", "sales"),
     ("/api/terminations", "sales"), ("/api/portal-access", "sales"), ("/api/signatures", "sales"),
@@ -63,11 +63,11 @@ PATH_AREAS: tuple[tuple[str, str], ...] = (
 )
 # Für jede angemeldete Person: eigene Daten und minimale gemeinsame Stammdaten zum Lesen
 SELF_SERVICE = ("/api/auth", "/api/help", "/api/me")
-COMMON_READ = ("/api/team/directory", "/api/tax-cases", "/api/expense-meta", "/api/setup", "/api/ai/status", "/api/mail/status",
-               "/api/company-profile", "/api/currencies", "/api/companies", "/api/holidays", "/api/branches")
+COMMON_READ = ("/api/team/directory", "/api/tax-cases", "/api/expense-meta", "/api/setup", "/api/ai/status", "/api/mcp/status",
+               "/api/mail/status", "/api/company-profile", "/api/currencies", "/api/companies", "/api/holidays", "/api/branches")
 COMMON_POST = ("/api/companies/select",)
-# Lesende Rechte genügen für diese POST-Endpunkte (final=True prüft datev_routes zusätzlich auf accounting:write)
-READ_POSTS = ("/api/datev/export", "/api/datev/check")
+# Lesende Rechte genügen für diese POST-Endpunkte (final=True prüft datev_routes zusätzlich auf accounting:write; MCP prüft je Tool)
+READ_POSTS = ("/api/datev/export", "/api/datev/check", "/api/mcp")
 SAFE = frozenset({"GET", "HEAD", "OPTIONS"})
 
 

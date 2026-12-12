@@ -103,17 +103,25 @@ class Settings(BaseSettings):
     qes_api_user: str = ""
     qes_api_key: SecretStr = SecretStr("")
 
-    # ── KI-Belegerkennung (Anthropic Claude API) – Belege werden nur auf ausdrückliche Anforderung übermittelt ──
-    # Anbieter: "ollama" = lokale KI auf eigener Hardware (empfohlen), "anthropic" = Claude-API, "none" = aus, "auto" = was konfiguriert ist
-    ai_provider: Literal["auto", "ollama", "anthropic", "none"] = "auto"
-    ollama_url: str = ""
-    ollama_model: str = "qwen2.5vl:7b"
+    # ── KI & MCP-Server (kein Ollama; feste MCP-Module einzeln zuschaltbar) ──
+    ai_provider: Literal["none", "anthropic"] = "none"
     anthropic_api_key: SecretStr = SecretStr("")
     extraction_model: str = "claude-opus-5-5"
 
+    # Feste MCP-Module (Model Context Protocol, POST /api/mcp) – standardmäßig alle aus (Opt-in)
+    mcp_enabled: bool = False
+    mcp_invoices: bool = False
+    mcp_receipts: bool = False
+    mcp_accounting: bool = False
+    mcp_taxes: bool = False
+    mcp_payroll: bool = False
+    mcp_handbook: bool = False
+    mcp_allow_drafts: bool = False
 
-    # FinTS/HBCI: registrierte Produkt-ID der Deutschen Kreditwirtschaft (Pflicht für den Produktivbetrieb)
+    # Banking: FinTS-Produkt-ID (Deutsche Kreditwirtschaft) & Subsembly FINTS/Connect (subsembly.com/shop)
     fints_product_id: str = ""
+    subsembly_token: SecretStr = SecretStr("")
+    subsembly_login: str = ""
 
     # Open Banking / PSD2 für Banken ohne FinTS (N26, Revolut, Wise, Qonto, 2.500+ EU-Banken)
     openbanking_provider: Literal["enable_banking", "gocardless", "none"] = "enable_banking"
@@ -125,9 +133,14 @@ class Settings(BaseSettings):
     # Sozialversicherungswerte: optionale HTTPS-URL (JSON-Feed oder ITSG/GKV-AG Stammdatendatei-XML)
     sv_values_url: str = ""
 
+    # Automatische GitHub-Updates (täglich prüfen & per Klick oder automatisch einspielen)
+    update_repo: str = "schlummer13/openemployed"
+    update_branch: str = "main"
+    auto_update_enabled: bool = True
+
     @property
     def ai_configured(self) -> bool:
-        return self.ai_provider != "none" and bool(self.ollama_url or self.anthropic_api_key.get_secret_value())
+        return self.ai_provider == "anthropic" and bool(self.anthropic_api_key.get_secret_value())
 
     @property
     def openbanking_configured(self) -> bool:

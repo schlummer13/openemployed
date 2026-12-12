@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "@/components/Icon";
 import { Alert, Badge, Button, Card, PageHeader, Tabs } from "@/components/ui";
@@ -21,7 +22,13 @@ function ago(iso: string): string {
   return new Date(iso).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
 }
 
-interface AiStatus { active: boolean; ready: boolean; hint: string | null; label: string | null; ollama_model: string }
+interface AiStatus {
+  active: boolean;
+  ready: boolean;
+  hint: string | null;
+  label: string | null;
+  mcp?: { enabled: boolean; active_modules: number; total_modules: number; endpoint: string };
+}
 
 export default function AutomationsPage() {
   const [items, setItems] = useState<Automation[] | null>(null);
@@ -127,12 +134,22 @@ function SettingsCard() {
           <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={s.welcome_mail} onChange={(e) => setS({ ...s, welcome_mail: e.target.checked })} /> Neue Kunden erhalten automatisch eine Willkommensmail mit Kundenportal-Zugang</label>
           <div className="mt-3 flex items-center gap-3"><Button variant="primary" onClick={save}>Speichern</Button>{msg && <span className="text-sm text-slate-500">{msg}</span>}</div>
         </div>
-        <div className="rounded-xl bg-slate-50 p-4 text-sm lg:w-72 dark:bg-slate-950">
-          <p className="font-semibold">KI für Belege</p>
-          {!ai?.active ? <p className="mt-1 flex items-center gap-2"><Badge tone="slate">aus</Badge> KI ist abgeschaltet (AI_PROVIDER=none)</p>
-            : ai.ready ? <p className="mt-1 flex flex-wrap items-center gap-2"><Badge tone="green">bereit</Badge> {ai.label}</p>
-            : <p className="mt-1 flex flex-wrap items-center gap-2"><Badge tone="amber">lädt</Badge> {ai.hint}</p>}
-          <p className="mt-2 text-xs text-slate-500">Eingebaute lokale KI (Ollama mit {ai?.ollama_model ?? "qwen2.5vl:7b"}) – läuft auf dem eigenen Server, keine Kosten je Beleg, keine Daten an Dritte. Das Modell wird beim ersten Start automatisch geladen. E-Rechnungen werden immer ohne KI gelesen.</p>
+        <div className="rounded-xl bg-slate-50 p-4 text-sm lg:w-80 dark:bg-slate-950">
+          <p className="font-semibold">KI &amp; MCP-Module</p>
+          <p className="mt-1 flex flex-wrap items-center gap-2">
+            {ai?.mcp?.enabled ? (
+              <><Badge tone="green">MCP aktiv</Badge> {ai.mcp.active_modules} / {ai.mcp.total_modules} Module eingeschaltet</>
+            ) : (
+              <><Badge tone="slate">MCP aus</Badge> Feste MCP-Module einzeln zuschaltbar</>
+            )}
+          </p>
+          {ai?.active && <p className="mt-1 flex flex-wrap items-center gap-2 text-xs"><Badge tone="blue">Cloud-KI</Badge> {ai.label}</p>}
+          <p className="mt-2 text-xs text-slate-500">
+            Kein Ollama nötig: E-Rechnungen werden immer deterministisch gelesen, und externe KI-Assistenten verbinden sich gezielt über aktivierte MCP-Module (<code>/api/mcp</code>).
+          </p>
+          <p className="mt-2 text-xs">
+            <Link href="/einstellungen/system?group=ai" className="font-medium text-brand-700 underline dark:text-brand-300">MCP-Module konfigurieren →</Link>
+          </p>
         </div>
       </div>
     </Card>

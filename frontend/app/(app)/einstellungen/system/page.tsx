@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { DocumensoPanel } from "@/components/DocumensoPanel";
 import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "@/components/Feedback";
@@ -11,21 +12,82 @@ interface F { key: string; group: string; label: string; kind: "text" | "secret"
 interface Key { id: string; name: string; prefix: string; role: string; created_by: string; created_at: string; last_used_at: string | null; revoked_at: string | null; expires_at: string | null }
 interface Hook { id: string; url: string; description: string | null; events: string[]; active: boolean; failed: number; last_delivery: string | null }
 interface Delivery { id: string; endpoint_id: string; event: string; status: string; attempts: number; response_code: number | null; last_error: string | null; created_at: string }
-interface Sys { version: string; env: string; update_command: string; restore_command: string; backups: { available: boolean; files: { kind: string; name: string; size: number; created: string; verified: boolean }[]; last_success: string | null; last_failure: string | null; requested: boolean } }
+interface UpdateStatus {
+  current_version: string;
+  current_sha: string | null;
+  repo: string;
+  branch: string;
+  auto_update_enabled: boolean;
+  updater_ready: boolean;
+  requested: boolean;
+  running: boolean;
+  update_available: boolean;
+  last_check: {
+    checked_at: string;
+    remote_version: string;
+    remote_sha: string | null;
+    commit_message: string | null;
+    commit_date: string | null;
+    commit_url: string;
+    release_tag: string | null;
+    release_url: string;
+    release_notes: string | null;
+  } | null;
+  last_run: {
+    state: "running" | "ok" | "error";
+    step: string;
+    started_at: string;
+    finished_at: string | null;
+    error: string | null;
+    log: string | null;
+    version?: string;
+    sha?: string;
+  } | null;
+}
+interface Sys {
+  version: string;
+  env: string;
+  update_command: string;
+  restore_command: string;
+  update: UpdateStatus;
+  backups: { available: boolean; files: { kind: string; name: string; size: number; created: string; verified: boolean }[]; last_success: string | null; last_failure: string | null; requested: boolean };
+}
+interface McpStatus {
+  enabled: boolean;
+  allow_drafts: boolean;
+  endpoint: string;
+  protocol_version: string;
+  active_modules: number;
+  total_modules: number;
+  modules: { key: string; label: string; description: string; enabled: boolean; active: boolean; sensitive: boolean; tools: { name: string; description: string; write_draft: boolean }[] }[];
+}
+interface ElsterStatus { eric_installed: boolean; hersteller_id: boolean; certificate: boolean; test_mode: boolean; state: string }
 
 const GROUPS: Record<string, string> = {
-  mail: "E-Mail", login: "Anmeldung", tax: "Steuern", einvoice: "E-Rechnung (Peppol)",
-  signature: "Qualifizierte Signatur", ai: "KI", bank: "Banking & PSD2", payroll: "Lohn & SV-Werte",
+  mail: "E-Mail", login: "Anmeldung", tax: "Steuern & ELSTER", einvoice: "E-Rechnung (Peppol)",
+  signature: "Qualifizierte Signatur", ai: "KI & MCP-Server", bank: "Banking & FINTS/Connect",
+  payroll: "Lohn & SV-Werte", updates: "GitHub-Updates",
 };
 const mb = (b: number) => `${(b / 1024 / 1024).toFixed(1)} MB`;
 
 export default function SystemPage() {
   const [tab, setTab] = useState<"settings" | "currencies" | "api" | "webhooks" | "system">("settings");
+  const [initialGroup, setInitialGroup] = useState<string>("mail");
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const t = p.get("tab");
+    if (t === "settings" || t === "currencies" || t === "api" || t === "webhooks" || t === "system") setTab(t);
+    const g = p.get("group");
+    if (g && g in GROUPS) {
+      setTab("settings");
+      setInitialGroup(g);
+    }
+  }, []);
   return (
     <>
-      <PageHeader title="System & Integrationen" eyebrow="System" description="Einstellungen ohne .env-Bearbeitung, Schnittstellen für eigene Tools (REST-API, Webhooks) sowie Version und Datensicherung." />
+      <PageHeader title="System & Integrationen" eyebrow="System" description="Einstellungen ohne .env-Bearbeitung (sofort im laufenden Betrieb aktiv), feste MCP-Module, Subsembly FINTS/Connect, REST-API, Webhooks sowie GitHub-Updates & Datensicherung." />
       <div className="mb-4"><Tabs value={tab} onChange={setTab} items={[{ value: "settings", label: "Einstellungen" }, { value: "currencies", label: "Währungen" }, { value: "api", label: "API-Schlüssel" }, { value: "webhooks", label: "Webhooks" }, { value: "system", label: "Version & Sicherung" }]} /></div>
-      {tab === "settings" && <div className="space-y-6"><DocumensoPanel /><Settings /></div>}
+      {tab === "settings" && <div className="space-y-6"><DocumensoPanel /><Settings initialGroup={initialGroup} /></div>}
       {tab === "currencies" && <Currencies />}
       {tab === "api" && <ApiKeys />}
       {tab === "webhooks" && <Webhooks />}
@@ -34,31 +96,71 @@ export default function SystemPage() {
   );
 }
 
-function Settings() {
+function Settings({ initialGroup }: { initialGroup: string }) {
   const [data, setData] = useState<{ fields: F[]; redirect_uris: Record<string, string> } | null>(null);
-  const [group, setGroup] = useState("mail");
+  const [mcp, setMcp] = useState<McpStatus | null>(null);
+  const [elster, setElster] = useState<ElsterStatus | null>(null);
+  const [group, setGroup] = useState(initialGroup);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [busy, setBusy] = useState(false);
   const { toast } = useFeedback();
-  const load = useCallback(() => { void api<{ fields: F[]; redirect_uris: Record<string, string> }>("GET", "/api/admin/settings").then((d) => { setData(d); setDraft({}); }); }, []);
+  useEffect(() => { setGroup(initialGroup); }, [initialGroup]);
+  const load = useCallback(() => {
+    void api<{ fields: F[]; redirect_uris: Record<string, string> }>("GET", "/api/admin/settings").then((d) => { setData(d); setDraft({}); });
+    void api<McpStatus>("GET", "/api/mcp/status").then(setMcp).catch(() => undefined);
+    void api<ElsterStatus>("GET", "/api/elster/status").then(setElster).catch(() => undefined);
+  }, []);
   useEffect(load, [load]);
   if (!data) return <PageSkeleton stats={0} />;
   const fields = data.fields.filter((f) => f.group === group);
   const value = (f: F) => (f.key in draft ? draft[f.key] : f.kind === "secret" ? "" : f.value ?? "");
   const save = async () => {
     setBusy(true);
-    try { await api("PUT", "/api/admin/settings", { changes: draft }); toast("Einstellungen gespeichert und sofort aktiv."); load(); }
+    try { await api("PUT", "/api/admin/settings", { changes: draft }); toast("Einstellungen gespeichert und sofort im laufenden Betrieb aktiv."); load(); }
     catch (e) { toast(e instanceof HttpError ? e.message : "Speichern fehlgeschlagen", "error"); } finally { setBusy(false); }
   };
   const testMail = async () => {
     try { const r = await api<{ to: string }>("POST", "/api/mail/test"); toast(`Testmail an ${r.to} gesendet.`); } catch (e) { toast(e instanceof HttpError ? e.message : "Versand fehlgeschlagen", "error"); }
   };
+  const mcpSnippet = mcp ? JSON.stringify({
+    mcpServers: {
+      openemployed: {
+        url: mcp.endpoint,
+        headers: { Authorization: "Bearer <DEIN_OPENEMPLOYED_API_SCHLUESSEL>" },
+      },
+    },
+  }, null, 2) : "";
   return (
     <Card>
       <div className="mb-5 flex flex-wrap gap-1.5">
         {Object.entries(GROUPS).map(([k, l]) => <button key={k} type="button" onClick={() => setGroup(k)} className={`rounded-full px-3 py-1 text-xs font-medium ${group === k ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900" : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-white/5 dark:text-slate-300"}`}>{l}</button>)}
       </div>
       {group === "login" && <div className="mb-4"><Alert kind="info">Weiterleitungs-URIs für die App-Registrierung: Microsoft <code className="break-all">{data.redirect_uris.microsoft}</code> · OIDC <code className="break-all">{data.redirect_uris.oidc}</code></Alert></div>}
+      {group === "tax" && elster && (
+        <div className="mb-4">
+          <Alert kind="info">
+            <strong>ELSTER-Status (sofort live):</strong>{" "}
+            Hersteller-ID {elster.hersteller_id ? "✓ gesetzt" : "fehlt"} · ERiC {elster.eric_installed ? "✓ installiert" : "fehlt"} · Zertifikat {elster.certificate ? "✓ vorhanden" : "fehlt"} · Modus: {elster.test_mode ? "Testmodus" : "Produktiv"}.
+            Änderungen an der ELSTER-Hersteller-ID greifen sofort ohne Neustart.
+          </Alert>
+        </div>
+      )}
+      {group === "bank" && (
+        <div className="mb-4">
+          <Alert kind="info">
+            <strong>Subsembly FINTS/Connect &amp; FinTS-Produkt-ID:</strong> Registrierungstoken im{" "}
+            <a href="https://subsembly.com/shop/" target="_blank" rel="noopener noreferrer" className="font-medium underline">Subsembly Store</a> erwerben, Banken (N26, Revolut, Qonto, PayPal, ING, DKB u. v. m.) unter{" "}
+            <a href="https://fintsconnect.com/" target="_blank" rel="noopener noreferrer" className="font-medium underline">fintsconnect.com</a> verbinden und hier FinTS-Produkt-ID, Benutzerkennung &amp; Token eintragen. BLZ <code>92020000</code> und <code>https://banksapi.io/fints</code> sind automatisch hinterlegt und sofort im laufenden Betrieb aktiv.
+          </Alert>
+        </div>
+      )}
+      {group === "ai" && (
+        <div className="mb-4 space-y-3">
+          <Alert kind="info">
+            <strong>Feste MCP-Module statt Ollama:</strong> Schalte genau die Bereiche ein, auf die externe KI-Clients (Claude, Cursor, Antigravity, n8n …) per <code>POST /api/mcp</code> zugreifen dürfen. GoBD-Festschreibung, Storno, Lohnfreigabe und SEPA bleiben technisch immer gesperrt. Authentifizierung über einen Schlüssel im Tab <strong>API-Schlüssel</strong>.
+          </Alert>
+        </div>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         {fields.map((f) => (
           <Field key={f.key} label={f.label} hint={[f.hint, f.source === "app" ? "in der App gesetzt" : "aus .env"].filter(Boolean).join(" · ")}>
@@ -77,6 +179,33 @@ function Settings() {
         {group === "mail" && <Button onClick={() => void testMail()}>Testmail an mich</Button>}
         <Button variant="primary" disabled={busy || Object.keys(draft).length === 0} onClick={() => void save()}>Speichern</Button>
       </div>
+      {group === "ai" && mcp && (
+        <div className="mt-6 space-y-4 border-t border-slate-100 pt-5 dark:border-white/5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">Aktive MCP-Module ({mcp.active_modules} / {mcp.total_modules})</h3>
+              <p className="text-xs text-slate-500">Endpunkt: <code className="font-mono">{mcp.endpoint}</code> · Protokoll {mcp.protocol_version}</p>
+            </div>
+            <Badge tone={mcp.enabled ? "green" : "slate"}>{mcp.enabled ? "MCP aktiv" : "MCP aus"}</Badge>
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {mcp.modules.map((m) => (
+              <div key={m.key} className="rounded-xl border border-slate-200/80 p-3 text-xs dark:border-white/10">
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-slate-900 dark:text-white">{m.label}</strong>
+                  <Badge tone={m.active ? "green" : "slate"}>{m.active ? "ein" : "aus"}</Badge>
+                </div>
+                <p className="mt-1 text-slate-500">{m.description}</p>
+                <p className="mt-1.5 font-mono text-[11px] text-slate-400">{m.tools.map((t) => t.name).join(", ")}</p>
+              </div>
+            ))}
+          </div>
+          <div>
+            <p className="mb-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">Client-Konfiguration (z. B. Claude / Cursor / Antigravity / n8n):</p>
+            <pre className="overflow-x-auto rounded-lg bg-slate-900 p-3 text-xs text-slate-100">{mcpSnippet}</pre>
+          </div>
+        </div>
+      )}
     </Card>
   );
 }
@@ -168,19 +297,149 @@ function Webhooks() {
 
 function SystemInfo() {
   const [sys, setSys] = useState<Sys | null>(null);
-  const { toast } = useFeedback();
-  const load = useCallback(() => { void api<Sys>("GET", "/api/admin/system").then(setSys); }, []);
+  const [checking, setChecking] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const { toast, confirm } = useFeedback();
+  const load = useCallback(() => { void api<Sys>("GET", "/api/admin/system").then(setSys).catch(() => undefined); }, []);
   useEffect(load, [load]);
+
+  const u = sys?.update;
+  useEffect(() => {
+    if (!u?.requested && !u?.running) return;
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, [u?.requested, u?.running, load]);
+
   if (!sys) return <PageSkeleton stats={0} />;
   const b = sys.backups;
+  const lc = sys.update.last_check;
+  const lr = sys.update.last_run;
+
+  const checkNow = async () => {
+    setChecking(true);
+    try {
+      const next = await api<UpdateStatus>("POST", "/api/admin/system/update/check");
+      setSys((prev) => (prev ? { ...prev, update: next } : prev));
+      toast(next.update_available ? "Neue Version auf GitHub gefunden!" : "OpenEmployed ist auf dem neuesten Stand.");
+    } catch (e) {
+      toast(e instanceof HttpError ? e.message : "GitHub-Prüfung fehlgeschlagen", "error");
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const applyNow = async () => {
+    const ok = await confirm({
+      title: "Update jetzt von GitHub durchführen?",
+      confirmLabel: "Update starten",
+      message: "OpenEmployed führt vollautomatisch nacheinander aus: 1. Datenbanksicherung → 2. GitHub-Pull → 3. Container-Neubau → 4. Datenbank-Migrationen. Während des Neustarts ist die Oberfläche kurz nicht erreichbar.",
+    });
+    if (!ok) return;
+    setApplying(true);
+    try {
+      const next = await api<UpdateStatus>("POST", "/api/admin/system/update/apply");
+      setSys((prev) => (prev ? { ...prev, update: next } : prev));
+      toast("Update angefordert – Backup & Aktualisierung starten innerhalb von 15 Sekunden.");
+    } catch (e) {
+      toast(e instanceof HttpError ? e.message : "Update konnte nicht gestartet werden", "error");
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const toggleAuto = async () => {
+    try {
+      const next = await api<UpdateStatus>("PUT", "/api/admin/system/update/auto", { enabled: !sys.update.auto_update_enabled });
+      setSys((prev) => (prev ? { ...prev, update: next } : prev));
+      toast(next.auto_update_enabled ? "Tägliches automatisches GitHub-Update aktiviert." : "Automatisches GitHub-Update deaktiviert.");
+    } catch (e) {
+      toast(e instanceof HttpError ? e.message : "Umschalten fehlgeschlagen", "error");
+    }
+  };
+
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       <Card>
-        <CardHeader title={`OpenEmployed ${sys.version}`} description={`Umgebung: ${sys.env}`} />
-        <p className="text-sm">Aktualisieren auf dem Server (Sicherung → neue Version → Migrationen):</p>
-        <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 px-3 py-2 text-xs text-slate-100">{sys.update_command}</pre>
-        <p className="mt-4 text-sm">Wiederherstellen einer Sicherung (bewusst nur auf der Kommandozeile):</p>
-        <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 px-3 py-2 text-xs text-slate-100">{sys.restore_command}</pre>
+        <CardHeader
+          title={`OpenEmployed ${sys.version}`}
+          description={`Umgebung: ${sys.env} · GitHub: ${sys.update.repo} (${sys.update.branch})${sys.update.current_sha ? ` · Commit ${sys.update.current_sha}` : ""}`}
+          actions={
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={checking || sys.update.running} onClick={() => void checkNow()}>
+                {checking ? "Prüfe …" : "Auf GitHub prüfen"}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={applying || sys.update.requested || sys.update.running || !sys.update.updater_ready}
+                onClick={() => void applyNow()}
+              >
+                {sys.update.running ? "Update läuft …" : sys.update.requested ? "Startet …" : "Update jetzt durchführen"}
+              </Button>
+            </div>
+          }
+        />
+
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-white/10 dark:bg-white/[0.03]">
+          <div className="text-sm">
+            <p className="font-medium">Täglich automatisch von GitHub prüfen &amp; aktualisieren</p>
+            <p className="text-xs text-slate-500">Prüft täglich um 03:00 Uhr (nach dem Nacht-Backup) auf eine neue Version und spielt sie selbstständig ein.</p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={sys.update.auto_update_enabled}
+            onClick={() => void toggleAuto()}
+            className={`relative h-6 w-11 shrink-0 rounded-full transition ${sys.update.auto_update_enabled ? "bg-brand-600" : "bg-slate-300 dark:bg-slate-700"}`}
+          >
+            <span className={`absolute top-0.5 size-5 rounded-full bg-white shadow transition ${sys.update.auto_update_enabled ? "left-[22px]" : "left-0.5"}`} />
+          </button>
+        </div>
+
+        {!sys.update.updater_ready && (
+          <div className="mb-3">
+            <Alert kind="warning">
+              Der Updater-Dienst (Container <code>updater</code>) meldet sich aktuell nicht – für 1-Klick- &amp; Auto-Updates bitte <code>docker compose up -d updater</code> starten. Alternativ funktioniert jederzeit <code>{sys.update_command}</code> auf dem Server.
+            </Alert>
+          </div>
+        )}
+
+        {sys.update.update_available && lc && (
+          <div className="mb-3">
+            <Alert kind="info">
+              <strong>Neue Version auf GitHub verfügbar:</strong> {lc.remote_version}
+              {lc.remote_sha ? ` (${lc.remote_sha})` : ""}
+              {lc.commit_message ? ` – „${lc.commit_message}“` : ""}{" "}
+              <a href={lc.commit_url} target="_blank" rel="noopener noreferrer" className="font-medium underline">Auf GitHub ansehen ↗</a>
+            </Alert>
+          </div>
+        )}
+
+        {lc && !sys.update.update_available && (
+          <p className="mb-3 text-sm text-emerald-700 dark:text-emerald-300">
+            ✓ Aktuell ({lc.remote_version}{lc.remote_sha ? ` · ${lc.remote_sha}` : ""}) · zuletzt geprüft {new Date(lc.checked_at).toLocaleString("de-DE")}
+          </p>
+        )}
+
+        {lr && (
+          <div className="mb-4 rounded-xl border border-slate-200 p-3 text-xs dark:border-white/10">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium">{lr.step}</span>
+              <Badge tone={lr.state === "ok" ? "green" : lr.state === "error" ? "red" : "blue"}>
+                {lr.state === "ok" ? "abgeschlossen" : lr.state === "error" ? "Fehler" : "läuft"}
+              </Badge>
+            </div>
+            {lr.error && <p className="mt-1 text-red-600">{lr.error}</p>}
+            {lr.log && (
+              <details className="mt-2">
+                <summary className="cursor-pointer text-slate-500">Update-Protokoll anzeigen</summary>
+                <pre className="mt-1 max-h-48 overflow-auto rounded bg-slate-900 p-2 text-[11px] text-slate-100">{lr.log}</pre>
+              </details>
+            )}
+          </div>
+        )}
+
+        <p className="mt-3 text-xs text-slate-500">Manuelles Update / Wiederherstellung auf der Kommandozeile:</p>
+        <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-900 px-3 py-2 text-xs text-slate-100">{sys.update_command}  # bzw. {sys.restore_command}</pre>
       </Card>
       <Card>
         <CardHeader title="Datensicherung" description="Täglich automatisch (30 tägliche, 12 monatliche, 10 jährliche), jede Sicherung wird geprüft und mit SHA-256 versehen."
@@ -190,7 +449,7 @@ function SystemInfo() {
           <ul className="max-h-72 divide-y divide-slate-100 overflow-y-auto text-sm dark:divide-white/5">
             {b.files.map((f) => <li key={f.kind + f.name} className="flex items-center gap-3 py-1.5"><span className="min-w-0 flex-1 truncate font-mono text-xs">{f.name}</span><Badge>{f.kind}</Badge><span className="text-xs tabular text-slate-500">{mb(f.size)}</span><a className="text-xs font-medium text-brand-600 hover:underline dark:text-brand-300" href={`/api/admin/system/backups/${encodeURIComponent(f.name)}`}>Download</a></li>)}
           </ul>
-          <p className="mt-3 text-xs text-slate-500">Zusätzlich eine Kopie außer Haus ablegen (z. B. Storage Box per rsync) – siehe docs/betrieb.md.</p>
+          <p className="mt-3 text-xs text-slate-500">Zusätzlich eine Kopie außer Haus ablegen (externer SFTP-/RSync-Speicher oder S3) – siehe docs/betrieb.md.</p>
         </>}
       </Card>
     </div>
