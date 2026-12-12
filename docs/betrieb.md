@@ -1,8 +1,21 @@
 # Betrieb – Installation, Updates, Datensicherung, KI-Hardware
 
-## 1. Server (Netcup)
+## 1. Server & Mindestanforderungen
 
-Empfehlung: Netcup Root-Server (z. B. RS 2000: 8 vCPU, 16 GB RAM, 512 GB SSD) mit Debian 12/13.
+OpenEmployed läuft auf jedem 64-Bit-Linux-Server (z. B. Debian 12/13 oder Ubuntu LTS) mit Docker und Docker Compose v2.
+Entscheidend für einen zuverlässigen Betrieb sind die Ressourcen – insbesondere je nachdem, ob die lokale KI (Ollama)
+auf demselben Server mitläuft:
+
+| Betriebsprofil | CPU | RAM | Speicher (SSD/NVMe) | Geeignet für |
+|---|---|---|---|---|
+| **Minimum (ohne lokale KI, `AI_PROVIDER=none`)** | 2 vCPU | 4 GB | 40 GB | Solo-Selbstständige & kleine Teams, regelbasierte Buchung + E-Rechnungen |
+| **Empfohlen (zuverlässiger Dauerbetrieb)** | 4 vCPU | 8 GB | 100 GB | Produktivbetrieb mit Documenso, automatischen Backups & mehreren Nutzern |
+| **Mit lokaler KI auf CPU (`qwen2.5vl:3b`)** | 8 vCPU | 16 GB | 150+ GB | Lokale Belegerkennung ohne GPU (1–3 min je Scan/PDF) |
+| **Mit lokaler KI schnell (`qwen2.5vl:7b`)** | 8+ vCPU + GPU (≥ 12 GB VRAM) | 16–24 GB | 250+ GB | Hohes Belegaufkommen in wenigen Sekunden je Beleg |
+
+Weitere Voraussetzungen für den Produktivbetrieb:
+- **Netzwerk & Domain:** feste öffentliche IPv4-/IPv6-Adresse, eigene Domain mit DNS-Records (`app`, `portal`, `sign`) und TLS-Zertifikate (z. B. über Let's Encrypt).
+- **Speicher-Zuverlässigkeit:** SSD/NVMe (ideal mit RAID) sowie ein externer Speicherort für die tägliche Außer-Haus-Datensicherung.
 
 ```bash
 apt update && apt install -y docker.io docker-compose-plugin git ufw
@@ -72,11 +85,11 @@ Jede Änderung in der Änderungshistorie der Verfahrensdokumentation vermerken.
 
 - Täglich 02:30 Uhr automatisch (Dienst `backup`), Ablage unter `BACKUP_PATH` (Standard `./backups`).
 - Status, Liste und Download: *System & Integrationen → Version & Sicherung* (dort auch „Jetzt sichern“); sonst Datei `backups/last_success`.
-- **Außer-Haus-Kopie** (Pflicht – ein Serverausfall darf keine Daten kosten), z. B. Netcup Storage Box:
+- **Außer-Haus-Kopie** (Pflicht – ein Serverausfall darf keine Daten kosten), z. B. ein externer SFTP-/RSync-Speicher oder ein zweiter Standort:
 
 ```bash
 # Crontab des Servers: täglich 04:00 Uhr verschlüsselt kopieren (ohne --delete, damit bei leerem lokalen Ordner nichts gelöscht wird)
-0 4 * * * rsync -a /opt/openemployed/backups/ u123456@u123456.your-storagebox.de:openemployed/
+0 4 * * * rsync -a /opt/openemployed/backups/ backup@backup-server.example.de:openemployed/
 ```
 
 **Wiederherstellungstest (halbjährlich, protokollieren):**
@@ -139,7 +152,7 @@ Kosten je Beleg: 0 €. Keine Belegdaten verlassen das Unternehmen (kein Auftrag
 |---|---|---|---|
 | Mac mini M4 / M4 Pro, 24 GB | `qwen2.5vl:7b` | 5–15 s | leise, ~10 W, im Büro per VPN/Tailscale erreichbar |
 | PC mit NVIDIA RTX 3060 12 GB / 4060 Ti 16 GB | `qwen2.5vl:7b` | 3–8 s | `deploy`-Abschnitt in docker-compose einkommentieren |
-| Netcup-Server ohne GPU (8 vCPU) | `qwen2.5vl:3b` | 1–3 min | funktioniert, aber langsam – für wenige Belege ausreichend |
+| CPU-Server ohne GPU (8 vCPU, ≥ 16 GB RAM) | `qwen2.5vl:3b` | 1–3 min | funktioniert, aber langsam – für wenige Belege ausreichend |
 
 **Eingebaut:** Der Dienst `ollama` startet mit `docker compose up -d` automatisch und lädt das Modell aus
 `OLLAMA_MODEL` beim ersten Start selbst herunter (einmalig, 3–6 GB, liegt danach im Volume `ollama-data`).
@@ -242,7 +255,7 @@ kontiert. Es werden keine Finanzdaten offline auf dem Gerät gespeichert.
 
 - Archiv → **Spiegelung & Export**: Ziele S3 (mit Object Lock = WORM), WebDAV oder Ordner. Täglicher Lauf 02:00 (Automatisierung
   „Archiv prüfen und spiegeln“), Fehler rot unter „Zu erledigen“.
-- S3 mit Object Lock: Bucket beim Anlegen mit Object Lock erstellen (z. B. Hetzner/IONOS/AWS in der EU), Zugangsschlüssel nur mit
+- S3 mit Object Lock: Bucket beim Anlegen mit Object Lock erstellen (bei einem beliebigen S3-kompatiblen Speicher in der EU), Zugangsschlüssel nur mit
   Schreib- und Leserecht auf diesen Bucket. Nur https-Endpunkte (Ausnahme lokale Testserver über `ARCHIVE_ALLOW_HTTP_HOSTS`).
 - Festplatte/NAS: auf dem Server einhängen (z. B. `/mnt/usb-archiv`), in der `.env` `ARCHIVE_EXPORT_PATH=/mnt/usb-archiv`, dann
   `make update`. Ziel „Ordner“ anlegen; Dateien werden schreibgeschützt abgelegt.
