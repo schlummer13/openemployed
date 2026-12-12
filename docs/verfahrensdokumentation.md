@@ -15,7 +15,7 @@
 | Kontenrahmen | SKR03 oder SKR04 (einmalig festgelegt, danach gesperrt) |
 | Software | OpenEmployed (Eigenentwicklung): Rechnungsstellung, Belegerfassung, Buchungsjournal, Festschreibung, DATEV-Übergabe |
 | Steuerberater | erhält monatlich den DATEV-Export (EXTF) und erstellt Jahresabschluss und Steuererklärungen |
-| Betrieb | eigener Server (Netcup), Docker; rollenbasierte Anmeldung (Google/Microsoft/OIDC oder E-Mail/Passwort mit TOTP-2FA) |
+| Betrieb | eigener Linux-Server (Docker); rollenbasierte Anmeldung (Google/Microsoft/OIDC oder E-Mail/Passwort mit TOTP-2FA) |
 
 ## 2. Anwenderdokumentation (Abläufe)
 
