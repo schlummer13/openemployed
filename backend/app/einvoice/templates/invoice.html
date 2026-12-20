@@ -42,6 +42,9 @@
   footer .page { text-align: right; margin-top: 1.5mm; }
   footer .page::after { content: "Seite " counter(page) " von " counter(pages); }
 </style>
+<style>
+{{ design_css | safe }}
+</style>
 </head>
 <body>
 <footer>

@@ -56,6 +56,11 @@ FIELDS: tuple[Field, ...] = (
     Field("imap_port", "mail", "IMAP-Port", "int"),
     Field("mail_imap_mailbox", "mail", "Belegpostfach", hint="leer = Absender-Postfach"),
     Field("mail_imap_folder", "mail", "IMAP-Ordner für Belege"),
+    # Design der PDF-Dokumente
+    Field("pdf_design", "design", "Layout", "select", ("klassisch", "modern", "elegant", "kompakt"),
+          hint="klassisch: dezente Linien · modern: farbiger Tabellenkopf · elegant: Serifen, feine Linien · kompakt: mehr Platz"),
+    Field("pdf_accent", "design", "Akzentfarbe", hint="Hex-Wert, z. B. #1d4ed8 (Überschriften, Linien, Tabellenkopf)"),
+    Field("pdf_font", "design", "Schrift", "select", ("sans", "serif"), hint="sans = Grotesk, serif = Serifen"),
     # Anmeldung
     Field("auth_allowed_domain", "login", "Erlaubte Domain", hint="nur Konten dieser Domain (z. B. firma.de)"),
     Field("auth_default_role", "login", "Rolle neuer SSO-Benutzer", "select", ("admin", "accounting", "advisor", "employee", "none"),

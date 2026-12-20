@@ -184,3 +184,13 @@ def test_consent_requires_same_origin_and_login(client: TestClient) -> None:
 def test_roles_map_to_token_roles_without_admin_rights() -> None:
     assert mcp_oauth.TOKEN_ROLE == {"admin": "accounting", "accounting": "accounting", "advisor": "advisor"}
     assert "employee" not in mcp_oauth.TOKEN_ROLE
+
+
+def test_design_preview_validates_choice(auth_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.einvoice import pdf as pdf_module
+
+    monkeypatch.setattr(pdf_module, "render_design_preview", lambda design, accent, font: b"%PDF-vorschau " + design.encode())
+    ok = auth_client.get("/api/company-profile/design-preview", params={"design": "modern", "accent": "#1d4ed8", "font": "serif"})
+    assert ok.status_code == 200 and ok.headers["content-type"] == "application/pdf" and ok.content.endswith(b"modern")
+    for bad in ({"design": "bunt"}, {"accent": "red"}, {"font": "comic"}):
+        assert auth_client.get("/api/company-profile/design-preview", params=bad).status_code == 422

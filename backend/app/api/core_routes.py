@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
@@ -336,6 +337,20 @@ async def send_invoice(request: Request, invoice_id: UUID, user: CurrentUser) ->
 @router.get("/invoices/{invoice_id}/deliveries", tags=["rechnungen"])
 async def invoice_deliveries(request: Request, invoice_id: UUID, _u: CurrentUser) -> list[dict[str, Any]]:
     return await run(request, lambda conn: docs.list_deliveries(conn, tenant(), invoice_id))
+
+
+# ───────────────────────── PDF-Design ─────────────────────────
+
+
+@router.get("/company-profile/design-preview", tags=["firma"], response_class=Response)
+async def design_preview(_u: CurrentUser, design: str = "klassisch", accent: str = "#0f172a", font: str = "sans") -> Response:
+    """Beispielrechnung im gewählten Design (zum Ausprobieren, bevor es gespeichert wird)."""
+    from app.einvoice import pdf as pdf_module
+
+    if design not in pdf_module.DESIGNS or font not in ("sans", "serif") or not pdf_module._HEX.match(accent):
+        raise HTTPException(422, "Ungültige Design-Auswahl")
+    content = await asyncio.to_thread(pdf_module.render_design_preview, design, accent, font)
+    return Response(content, media_type="application/pdf", headers={"Content-Disposition": 'inline; filename="vorschau.pdf"'})
 
 
 # ───────────────────────── Logo ─────────────────────────

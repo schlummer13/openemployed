@@ -110,6 +110,13 @@ scripts/restore.sh backups/daily/openemployed_<datum>.dump openemployed_restore_
 Produktive Wiederherstellung (nur nach Rücksprache): Dienste stoppen, Datenbank `openemployed` umbenennen, Sicherung als
 `openemployed` einspielen, Dienste starten, Integritätsprüfung ausführen.
 
+## 4. PDF-Design für Rechnungen, Angebote und Mahnungen
+
+*Einstellungen → System → PDF-Design*: Layout (klassisch, modern, elegant, kompakt), Akzentfarbe und Schrift wählen. Die Schaltfläche
+„Vorschau mit Beispielrechnung“ zeigt die Auswahl als PDF, bevor sie gespeichert wird. Das Logo lädt man unter *Einstellungen → Firma*
+hoch. Das Design gilt für neu erzeugte Dokumente; bereits festgeschriebene Rechnungen bleiben unverändert (GoBD). Die Pflichtangaben
+und das E-Rechnungs-XML sind in allen Layouts identisch.
+
 ## 4a. E-Mail-Anbieter
 
 openemployed versendet über SMTP und holt Belege per IMAP ab – mit jedem Anbieter. `MAIL_PROVIDER` wählt die Voreinstellung

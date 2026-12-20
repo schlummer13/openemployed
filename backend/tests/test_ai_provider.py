@@ -266,3 +266,19 @@ async def test_mcp_accounting_write_tools_are_gated_and_validated(monkeypatch: p
     finally:
         for k, v in orig.items():
             object.__setattr__(s, k, v)
+
+
+def test_pdf_design_css_is_safe_and_varies_by_layout() -> None:
+    """Das gewählte Layout verändert die Vorlage; freie Eingaben gelangen nie ins CSS."""
+    from app.einvoice import pdf as pdf_module
+
+    modern = pdf_module.design_css("modern", "#1d4ed8", "sans")
+    assert "#1d4ed8" in modern and "background: #1d4ed8" in modern
+    assert "DejaVu Serif" in pdf_module.design_css("elegant", "#000000", "sans")
+    assert "font-size: 8pt" in pdf_module.design_css("kompakt", None, None)
+    evil = pdf_module.design_css("klassisch", "red; } body { display:none", "evil")
+    assert "display:none" not in evil and "evil" not in evil
+
+    html = pdf_module.render_html("VORSCHAU", pdf_module.sample_snapshot(), logo_data_uri=None,
+                                  css=pdf_module.design_css("modern", "#1d4ed8", "serif"))
+    assert "Muster GmbH" in html and "1.582,70" in html and "background: #1d4ed8" in html

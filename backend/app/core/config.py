@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     auth_oidc_client_secret: SecretStr = SecretStr("")
     auth_oidc_label: str = "Single Sign-on"
 
+    # ── Design der PDF-Dokumente (Rechnung, Angebot, Mahnung) ──
+    pdf_design: Literal["klassisch", "modern", "elegant", "kompakt"] = "klassisch"
+    pdf_accent: str = Field(default="#0f172a", pattern=r"^#[0-9a-fA-F]{6}$")   # Akzentfarbe (Linien, Überschriften, Tabellenkopf)
+    pdf_font: Literal["sans", "serif"] = "sans"
+
     # ── Steuern (⚠️ mit Steuerberater/Finanzamt abstimmen) ──
     vat_filing: Literal["monthly", "quarterly"] = "quarterly"
     vat_extension: bool = False          # Dauerfristverlängerung

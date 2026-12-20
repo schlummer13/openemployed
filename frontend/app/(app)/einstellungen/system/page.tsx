@@ -66,7 +66,7 @@ interface ElsterStatus { eric_installed: boolean; hersteller_id: boolean; certif
 const GROUPS: Record<string, string> = {
   mail: "E-Mail", login: "Anmeldung", tax: "Steuern & ELSTER", einvoice: "E-Rechnung (Peppol)",
   signature: "Qualifizierte Signatur", ai: "KI & MCP-Server", bank: "Banking & FINTS/Connect",
-  payroll: "Lohn & SV-Werte", updates: "GitHub-Updates",
+  payroll: "Lohn & SV-Werte", updates: "GitHub-Updates", design: "PDF-Design",
 };
 const mb = (b: number) => `${(b / 1024 / 1024).toFixed(1)} MB`;
 
@@ -177,6 +177,11 @@ function Settings({ initialGroup }: { initialGroup: string }) {
       </div>
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         {group === "mail" && <Button onClick={() => void testMail()}>Testmail an mich</Button>}
+        {group === "design" && <Button onClick={() => {
+          const v = (k: string) => String(value(data.fields.find((x) => x.key === k) as F) ?? "");
+          const q = new URLSearchParams({ design: v("pdf_design"), accent: v("pdf_accent"), font: v("pdf_font") });
+          window.open(`/api/company-profile/design-preview?${q.toString()}`, "_blank", "noopener");
+        }}>Vorschau mit Beispielrechnung</Button>}
         <Button variant="primary" disabled={busy || Object.keys(draft).length === 0} onClick={() => void save()}>Speichern</Button>
       </div>
       {group === "ai" && mcp && (
