@@ -31,6 +31,8 @@ from app.api.help_routes import router as help_router
 from app.api.holiday_routes import router as holiday_router
 from app.api.import_routes import router as import_router
 from app.api.mail_routes import router as mail_router
+from app.api.mcp_oauth_routes import router as mcp_oauth_router
+from app.api.mcp_oauth_routes import wellknown as mcp_wellknown_router
 from app.api.mcp_routes import router as mcp_router
 from app.api.offer_routes import router as offer_router
 from app.api.payroll_extra_routes import router as payroll_extra_router
@@ -231,6 +233,8 @@ def create_app() -> FastAPI:
     app.include_router(branch_router)
     app.include_router(appointment_router)
     app.include_router(mcp_router)
+    app.include_router(mcp_oauth_router)
+    app.include_router(mcp_wellknown_router)
     app.include_router(help_router)
     app.include_router(attendance_router)
     app.include_router(holiday_router)

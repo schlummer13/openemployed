@@ -1,0 +1,186 @@
+"""OAuth 2.1 für den MCP-Server (Claude-Connector): Metadaten, Registrierung, PKCE, Zustimmung, Token und 401-Header."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import re
+import secrets
+import uuid
+from collections.abc import Callable, Iterator
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api import mcp_oauth_routes
+from app.services import api_keys, mcp_oauth
+
+REDIRECT = "https://claude.ai/api/mcp/auth_callback"
+CREATED: list[dict[str, Any]] = []
+
+
+def _pkce() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+@pytest.fixture(autouse=True)
+def _oauth_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """MCP ist „eingeschaltet“, ohne Datenbank: Schalter, Transaktion und Schlüsselvergabe werden ersetzt."""
+    async def enabled(_request: Any) -> bool:
+        return True
+
+    async def fake_run(_request: Any, fn: Callable[[Any], Any]) -> Any:
+        return await fn(None)
+
+    CREATED.clear()
+
+    async def fake_create(_conn: Any, tenant_id: Any, name: str, role: str, days: int | None, actor: str) -> dict[str, Any]:
+        CREATED.append({"tenant_id": tenant_id, "name": name, "role": role, "days": days, "actor": actor})
+        return {"id": uuid.uuid4(), "key": "sl_test_" + secrets.token_urlsafe(16), "prefix": "test"}
+
+    monkeypatch.setattr(mcp_oauth_routes, "_mcp_enabled", enabled)
+    monkeypatch.setattr(mcp_oauth_routes, "run", fake_run)
+    monkeypatch.setattr(api_keys, "create", fake_create)
+    monkeypatch.setattr(mcp_oauth, "_used", {})
+    yield
+
+
+
+def _register(client: TestClient, uris: list[str] | None = None) -> str:
+    r = client.post("/api/mcp/oauth/register", json={"redirect_uris": uris or [REDIRECT], "client_name": "Claude"})
+    assert r.status_code == 201, r.text
+    return str(r.json()["client_id"])
+
+
+def _authorize_params(client_id: str, challenge: str, **over: str) -> dict[str, str]:
+    p = {"response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT, "code_challenge": challenge,
+         "code_challenge_method": "S256", "state": "xyz"}
+    p.update(over)
+    return p
+
+
+def _consent_req(html: str) -> str:
+    m = re.search(r'name="req" value="([^"]+)"', html)
+    assert m, html[:300]
+    return m.group(1).replace("&amp;", "&")
+
+
+def test_metadata_documents_are_public_and_consistent(client: TestClient) -> None:
+    res = client.get("/.well-known/oauth-protected-resource")
+    assert res.status_code == 200
+    assert res.json()["resource"] == "http://testserver/api/mcp"
+    assert res.json()["authorization_servers"] == ["http://testserver"]
+    meta = client.get("/.well-known/oauth-authorization-server").json()
+    assert meta["code_challenge_methods_supported"] == ["S256"]
+    assert meta["token_endpoint"] == "http://testserver/api/mcp/oauth/token"
+    assert meta["registration_endpoint"].endswith("/api/mcp/oauth/register")
+
+
+def test_unauthenticated_mcp_call_points_to_oauth_metadata(client: TestClient) -> None:
+    res = client.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert res.status_code == 401
+    assert "resource_metadata" in res.headers["www-authenticate"]
+    assert "/.well-known/oauth-protected-resource" in res.headers["www-authenticate"]
+
+
+def test_registration_rejects_unsafe_redirect_uris(client: TestClient) -> None:
+    for bad in (["http://evil.example/cb"], ["javascript:alert(1)"], [], ["https://a.example/cb#frag"]):
+        r = client.post("/api/mcp/oauth/register", json={"redirect_uris": bad})
+        assert r.status_code == 400, bad
+    assert client.post("/api/mcp/oauth/register", json={"redirect_uris": ["http://localhost:6274/cb"]}).status_code == 201
+
+
+def test_authorize_requires_login_and_exact_redirect_uri(client: TestClient) -> None:
+    cid = _register(client)
+    _, challenge = _pkce()
+    res = client.get("/api/mcp/oauth/authorize", params=_authorize_params(cid, challenge), follow_redirects=False)
+    assert res.status_code == 302 and res.headers["location"].startswith("/login?next=")
+    # fremde redirect_uri: Fehlerseite, niemals Weiterleitung dorthin
+    bad = client.get("/api/mcp/oauth/authorize", params=_authorize_params(cid, challenge, redirect_uri="https://evil.example/cb"),
+                     follow_redirects=False)
+    assert bad.status_code == 400 and "location" not in bad.headers
+    # ohne PKCE
+    no_pkce = client.get("/api/mcp/oauth/authorize", params=_authorize_params(cid, challenge, code_challenge_method="plain"),
+                         follow_redirects=False)
+    assert no_pkce.status_code == 400
+
+
+def test_full_flow_with_login_consent_and_token(auth_client: TestClient) -> None:
+    c = auth_client
+    cid = _register(c)
+    verifier, challenge = _pkce()
+    page = c.get("/api/mcp/oauth/authorize", params=_authorize_params(cid, challenge))
+    assert page.status_code == 200 and "Zugriff erlauben" in page.text and "claude.ai" in page.text
+
+    done = c.post("/api/mcp/oauth/consent", data={"req": _consent_req(page.text), "decision": "allow"})
+    assert done.status_code == 200
+    target = re.search(r'href="([^"]+)"', done.text)
+    assert target
+    url = target.group(1).replace("&amp;", "&")
+    assert url.startswith(REDIRECT + "?")
+    query = parse_qs(urlsplit(url).query)
+    assert query["state"] == ["xyz"]
+    code = query["code"][0]
+
+    token_req = {"grant_type": "authorization_code", "code": code, "client_id": cid, "redirect_uri": REDIRECT,
+                 "code_verifier": verifier}
+    tok = c.post("/api/mcp/oauth/token", data=token_req)
+    assert tok.status_code == 200, tok.text
+    body = tok.json()
+    assert body["access_token"].startswith("sl_") and body["token_type"] == "Bearer"
+    assert body["expires_in"] == 30 * 86400
+    # Geschäftsführung bekommt „Buchhaltung“, nie mehr Rechte; Schlüssel ist auf den Benutzer rückführbar
+    assert CREATED[-1]["role"] == "accounting" and CREATED[-1]["days"] == 30
+    assert CREATED[-1]["actor"] == "oauth:anna@beispiel.de"
+
+    # Code ist nur einmal verwendbar
+    again = c.post("/api/mcp/oauth/token", data=token_req)
+    assert again.status_code == 400 and again.json()["error"] == "invalid_grant"
+
+
+def test_token_rejects_wrong_verifier_client_and_redirect(auth_client: TestClient) -> None:
+    c = auth_client
+    cid = _register(c)
+    verifier, challenge = _pkce()
+    page = c.get("/api/mcp/oauth/authorize", params=_authorize_params(cid, challenge))
+    done = c.post("/api/mcp/oauth/consent", data={"req": _consent_req(page.text), "decision": "allow"})
+    code = parse_qs(urlsplit(re.search(r'href="([^"]+)"', done.text).group(1).replace("&amp;", "&")).query)["code"][0]  # type: ignore[union-attr]
+    base = {"grant_type": "authorization_code", "code": code, "client_id": cid, "redirect_uri": REDIRECT, "code_verifier": verifier}
+
+    for broken in ({"code_verifier": _pkce()[0]}, {"redirect_uri": "https://evil.example/cb"}, {"client_id": "anderer"},
+                   {"grant_type": "password"}):
+        res = c.post("/api/mcp/oauth/token", data={**base, **broken})
+        assert res.status_code in (400, 401), broken
+        assert "access_token" not in res.json()
+    assert not CREATED  # es wurde kein Schlüssel ausgestellt
+
+
+def test_deny_redirects_with_access_denied_and_issues_nothing(auth_client: TestClient) -> None:
+    c = auth_client
+    cid = _register(c)
+    _, challenge = _pkce()
+    page = c.get("/api/mcp/oauth/authorize", params=_authorize_params(cid, challenge))
+    done = c.post("/api/mcp/oauth/consent", data={"req": _consent_req(page.text), "decision": "deny"})
+    assert "error=access_denied" in done.text and "code=" not in done.text
+    assert not CREATED
+
+
+def test_consent_requires_same_origin_and_login(client: TestClient) -> None:
+    cid = _register(client)
+    _, challenge = _pkce()
+    # Zustimmung ohne Sitzung wird abgelehnt
+    res = client.post("/api/mcp/oauth/consent", data={"req": "x", "decision": "allow"})
+    assert res.status_code in (400, 401)
+    # fremde Herkunft: CSRF-Schutz greift (nur /register und /token sind ausgenommen)
+    foreign = client.post("/api/mcp/oauth/consent", data={"req": "x", "decision": "allow"}, headers={"Origin": "https://evil.example"})
+    assert foreign.status_code == 403
+    assert cid and challenge
+
+
+def test_roles_map_to_token_roles_without_admin_rights() -> None:
+    assert mcp_oauth.TOKEN_ROLE == {"admin": "accounting", "accounting": "accounting", "advisor": "advisor"}
+    assert "employee" not in mcp_oauth.TOKEN_ROLE

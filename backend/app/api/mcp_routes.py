@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.api.core_routes import run, tenant
-from app.auth.deps import CurrentUser
+from app.auth.deps import CurrentUser, current_user
+from app.auth.store import User
 from app.core.config import get_settings
+from app.services import mcp_oauth, settings_store
 from app.services import mcp_server as svc
-from app.services import settings_store
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
@@ -25,8 +26,21 @@ async def mcp_status(request: Request, _u: CurrentUser) -> Any:
     return await run(request, fn)
 
 
+async def mcp_user(request: Request) -> User:
+    """Wie ``CurrentUser``, aber 401 mit ``WWW-Authenticate`` (OAuth-Metadaten), damit Claude die Anmeldung starten kann."""
+    try:
+        return await current_user(request)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            raise HTTPException(status_code=401, detail=exc.detail, headers={"WWW-Authenticate": mcp_oauth.www_authenticate()}) from exc
+        raise
+
+
+McpUser = Annotated[User, Depends(mcp_user)]
+
+
 @router.post("")
-async def mcp_rpc(request: Request, user: CurrentUser) -> Any:
+async def mcp_rpc(request: Request, user: McpUser) -> Any:
     """MCP Streamable-HTTP Endpunkt (JSON-RPC 2.0). Authentifizierung per API-Schlüssel (Bearer sl_…) oder Sitzung."""
     try:
         payload = await request.json()

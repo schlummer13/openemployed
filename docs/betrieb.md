@@ -164,9 +164,22 @@ bereit, die die Geschäftsführung im laufenden Betrieb einzeln ein- oder aussch
 - **Steuern, UStVA & EÜR** (`mcp_taxes`)
 - **Lohn & Personal** (`mcp_payroll`, sensibel)
 - **Handbuch & Archiv-Suche** (`mcp_handbook`)
-- **Entwürfe anlegen** (`mcp_allow_drafts` – GoBD-Festschreibung, Storno, Lohnfreigabe und SEPA bleiben technisch gesperrt)
+- **Entwürfe anlegen** (`mcp_allow_drafts` – erlaubt `create_invoice_draft` und `create_appointment`; Rechnungen bleiben Entwürfe ohne Nummer, die Freigabe geschieht nur in der App; GoBD-Festschreibung, Storno, Lohnfreigabe und SEPA bleiben technisch gesperrt)
 
-Externe KI-Clients (Claude, Cursor, Antigravity, n8n …) verbinden sich mit einem normalen OpenEmployed-API-Schlüssel
+**Claude (claude.ai und Claude-App) verbinden – ohne Schlüssel, per Anmeldung:** MCP-Server und die gewünschten Module unter
+*System & Integrationen → KI & MCP* einschalten, dann in Claude unter *Einstellungen → Konnektoren → Benutzerdefinierten
+Konnektor hinzufügen* die Adresse `https://<app-domain>/api/mcp` eintragen. Claude öffnet die normale OpenEmployed-Anmeldung
+(Google/Microsoft/OIDC/Passwort + 2FA) und eine Zustimmungsseite; danach gilt der Zugriff 30 Tage mit der Rolle „Buchhaltung“
+bzw. „Steuerberater“ (Verwaltung, Benutzer und Einstellungen sind nie möglich) und lässt sich unter *API-Schlüssel*
+(„Claude · <E-Mail>“) jederzeit widerrufen. Technisch: OAuth 2.1 mit PKCE und dynamischer Client-Registrierung; nginx muss
+`/.well-known/oauth-*` an das Backend weiterreichen (Vorlage `infra/nginx/openemployed.conf` enthält das).
+
+Mit der Option „Entwürfe anlegen“ kann Claude zusätzlich: Rechnungs-Entwürfe (`create_invoice_draft`), Beleg-Entwürfe
+(`create_receipt_draft`), Lieferanten (`create_supplier`), Termine (`create_appointment`) sowie Bankumsätze einem gebuchten Beleg
+zuordnen (`match_bank_receipt`) oder ignorieren (`ignore_bank_transaction`). Nummernvergabe, Buchen und Festschreibung bleiben
+der App vorbehalten.
+
+Andere KI-Clients (Cursor, Antigravity, n8n …) verbinden sich mit einem normalen OpenEmployed-API-Schlüssel
 (`Authorization: Bearer sl_…`), sodass alle Rollenrechte automatisch gelten. E-Rechnungen (XRechnung/ZUGFeRD) werden immer
 deterministisch ohne KI ausgelesen. Optional lässt sich für PDF-Belege zusätzlich die Claude-API (`AI_PROVIDER=anthropic`)
 einschalten.

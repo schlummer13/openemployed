@@ -101,7 +101,8 @@ async def current_user(request: Request) -> User:
 CurrentUser = Annotated[User, Depends(current_user)]
 
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-CSRF_EXEMPT_PREFIXES = ("/api/webhooks/",)
+# OAuth für MCP: /register und /token werden vom Claude-Server (ohne Browser-Herkunft) aufgerufen; /consent bleibt geschützt
+CSRF_EXEMPT_PREFIXES = ("/api/webhooks/", "/api/mcp/oauth/register", "/api/mcp/oauth/token")
 
 
 class OriginCheckMiddleware:

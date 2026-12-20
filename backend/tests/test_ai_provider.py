@@ -148,3 +148,121 @@ def test_backup_trigger_heartbeat_and_permission_error(tmp_path: Path, monkeypat
     monkeypatch.setattr(Path, "write_text", deny)
     with pytest.raises(system.BackupError):
         system.request_backup(base=backups_dir, trigger_dir=trigger_dir)
+
+
+async def test_mcp_create_invoice_draft_is_gated_and_validated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """create_invoice_draft braucht Modul + Entwurfsrecht + sales/invoices-Schreibrecht, validiert streng und gibt nie frei."""
+    from app.services import invoices as inv
+
+    s = get_settings()
+    orig = {k: getattr(s, k) for k in ("mcp_enabled", "mcp_invoices", "mcp_allow_drafts")}
+    admin = _make_user("admin")
+    advisor = _make_user("advisor")
+    captured: dict[str, Any] = {}
+
+    async def fake_create_draft(conn: Any, tenant_id: Any, data: Any, actor: str) -> dict[str, Any]:
+        captured["data"], captured["actor"] = data, actor
+        return {"id": str(uuid.uuid4()), "status": "draft", "number": None}
+
+    monkeypatch.setattr(inv, "create_draft", fake_create_draft)
+    try:
+        object.__setattr__(s, "mcp_enabled", True)
+        object.__setattr__(s, "mcp_invoices", True)
+        object.__setattr__(s, "mcp_allow_drafts", False)
+        assert "create_invoice_draft" not in {t.name for t in mcp_server.enabled_tools_for(admin)}
+
+        object.__setattr__(s, "mcp_allow_drafts", True)
+        assert "create_invoice_draft" in {t.name for t in mcp_server.enabled_tools_for(admin)}
+        assert "create_invoice_draft" not in {t.name for t in mcp_server.enabled_tools_for(advisor)}
+
+        def call(arguments: dict[str, Any]) -> Any:
+            return mcp_server.handle_rpc(
+                None, uuid.uuid4(), admin,  # type: ignore[arg-type]
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "create_invoice_draft", "arguments": arguments}},
+            )
+
+        ok = await call({"customer_id": str(uuid.uuid4()),
+                         "lines": [{"description": "Beratung", "quantity": "2", "unit_price": "100.00"}]})
+        assert ok is not None and ok["result"]["isError"] is False
+        assert captured["actor"] == f"mcp:{admin.email}"
+        assert captured["data"].lines[0].tax_case == "OUT_DE_19"
+        assert "Freigabe" in ok["result"]["content"][0]["text"]
+
+        captured.clear()
+        bad_calls: list[dict[str, Any]] = [{"lines": []},                                                    # Kunde fehlt, keine Positionen
+                    {"customer_id": "kein-uuid", "lines": [{"description": "x", "quantity": "1", "unit_price": "1"}]},
+                    {"customer_id": str(uuid.uuid4()), "status": "issued",           # unbekanntes Feld (extra=forbid)
+                     "lines": [{"description": "x", "quantity": "1", "unit_price": "1"}]}]
+        for bad in bad_calls:
+            res = await call(bad)
+            assert res is not None and res["result"]["isError"] is True
+        assert not captured  # fehlerhafte Aufrufe erreichen den Service nicht
+    finally:
+        for k, v in orig.items():
+            object.__setattr__(s, k, v)
+
+
+async def test_mcp_accounting_write_tools_are_gated_and_validated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lieferant, Beleg-Entwurf und Bank-Zuordnung: nur mit Modul + Entwurfsrecht + Schreibrecht; Festschreibung bleibt gesperrt."""
+    from app.services import bank as bk
+    from app.services import receipts as rc
+
+    s = get_settings()
+    keys = ("mcp_enabled", "mcp_receipts", "mcp_accounting", "mcp_allow_drafts")
+    orig = {k: getattr(s, k) for k in keys}
+    admin = _make_user("admin")
+    advisor = _make_user("advisor")
+    calls: dict[str, Any] = {}
+
+    async def fake_save_draft(conn: Any, tenant_id: Any, data: dict[str, Any], actor: str, receipt_id: Any = None) -> dict[str, Any]:
+        calls["receipt"] = (data, actor)
+        return {"id": str(uuid.uuid4()), "status": "draft"}
+
+    async def fake_match(conn: Any, tenant_id: Any, tx_id: Any, receipt_id: Any, actor: str) -> None:
+        calls["match"] = (tx_id, receipt_id, actor)
+
+    async def fake_ignore(conn: Any, tenant_id: Any, tx_id: Any, note: Any, actor: str) -> None:
+        calls["ignore"] = (tx_id, note, actor)
+
+    monkeypatch.setattr(rc, "save_draft", fake_save_draft)
+    monkeypatch.setattr(bk, "match_receipt", fake_match)
+    monkeypatch.setattr(bk, "ignore", fake_ignore)
+    write_tools = {"create_supplier", "create_receipt_draft", "match_bank_receipt", "ignore_bank_transaction"}
+    try:
+        for k in ("mcp_enabled", "mcp_receipts", "mcp_accounting"):
+            object.__setattr__(s, k, True)
+        object.__setattr__(s, "mcp_allow_drafts", False)
+        assert not write_tools & {t.name for t in mcp_server.enabled_tools_for(admin)}
+
+        object.__setattr__(s, "mcp_allow_drafts", True)
+        assert write_tools <= {t.name for t in mcp_server.enabled_tools_for(admin)}
+        assert not write_tools & {t.name for t in mcp_server.enabled_tools_for(advisor)}
+        # nie vorhanden: Buchen/Festschreiben/Storno/Lohn/SEPA
+        assert not {"book_receipt", "reverse_receipt", "issue_invoice", "cancel_invoice"} & {t.name for t in mcp_server.TOOLS}
+
+        def call(name: str, arguments: dict[str, Any]) -> Any:
+            return mcp_server.handle_rpc(
+                None, uuid.uuid4(), admin,  # type: ignore[arg-type]
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+
+        supplier = str(uuid.uuid4())
+        ok = await call("create_receipt_draft", {"supplier_id": supplier, "receipt_date": "2026-01-15", "description": "Bürobedarf",
+                                                 "category": "office", "tax_case": "IN_DE_19", "net_amount": "100.00",
+                                                 "tax_amount": "19.00"})
+        assert ok is not None and ok["result"]["isError"] is False
+        assert calls["receipt"][1] == f"mcp:{admin.email}" and "Festschreibung" in ok["result"]["content"][0]["text"]
+
+        bad = await call("create_receipt_draft", {"supplier_id": supplier, "net_amount": "1", "status": "booked"})
+        assert bad is not None and bad["result"]["isError"] is True
+
+        tx, rid = str(uuid.uuid4()), str(uuid.uuid4())
+        assert (await call("match_bank_receipt", {"transaction_id": tx, "receipt_id": rid}))["result"]["isError"] is False  # type: ignore[index]
+        assert calls["match"][2] == f"mcp:{admin.email}"
+        assert (await call("ignore_bank_transaction", {"transaction_id": tx, "note": "privat"}))["result"]["isError"] is False  # type: ignore[index]
+        assert calls["ignore"][1] == "privat"
+        invalid = await call("match_bank_receipt", {"transaction_id": "kein-uuid", "receipt_id": rid})
+        assert invalid is not None and invalid["result"]["isError"] is True
+    finally:
+        for k, v in orig.items():
+            object.__setattr__(s, k, v)

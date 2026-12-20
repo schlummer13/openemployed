@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth.store import User
@@ -40,17 +41,18 @@ MODULES: tuple[McpModule, ...] = (
     McpModule(
         "mcp_invoices",
         "Rechnungen, Kunden & Kalender",
-        "Kundenstamm, Ausgangsrechnungen und Termine abfragen; mit Entwurfsrecht auch neue Termine anlegen.",
+        "Kundenstamm, Ausgangsrechnungen und Termine abfragen; mit Entwurfsrecht auch neue Termine und Rechnungs-Entwürfe anlegen.",
     ),
     McpModule(
         "mcp_receipts",
         "Belege & Lieferanten",
-        "Eingangsbelege und Lieferanten inklusive Standardkonten abfragen.",
+        "Eingangsbelege und Lieferanten inklusive Standardkonten abfragen; mit Entwurfsrecht auch Lieferanten und Beleg-Entwürfe anlegen.",
     ),
     McpModule(
         "mcp_accounting",
         "Buchhaltung, BWA & Bank",
-        "Summen- und Saldenliste, BWA (gesamt & pro Standort), Standort-Controlling und Bankumsätze lesen.",
+        "Summen- und Saldenliste, BWA (gesamt & pro Standort), Standort-Controlling und Bankumsätze lesen; "
+        "mit Entwurfsrecht auch Bankumsätze zuordnen oder ignorieren.",
     ),
     McpModule(
         "mcp_taxes",
@@ -146,6 +148,71 @@ async def _create_appointment(conn: AsyncConnection, tenant_id: UUID, user: User
         "items": [],
     }
     return await appt.save_appointment(conn, tenant_id, payload, f"mcp:{user.email}")
+
+
+def _validated[M: BaseModel](model: type[M], args: dict[str, Any], what: str) -> M:
+    """Prüft MCP-Argumente mit demselben Schema wie die App-API (strikt, unbekannte Felder werden abgelehnt)."""
+    try:
+        return model.model_validate(args)
+    except ValidationError as exc:
+        problems = "; ".join(f"{'.'.join(str(x) for x in e['loc'])}: {e['msg']}" for e in exc.errors())
+        raise ValueError(f"Ungültige {what} – {problems}") from exc
+
+
+async def _create_invoice_draft(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    """Legt einen Rechnungs-ENTWURF an. Freigabe (Nummernvergabe, Festschreibung) ist nur in der App möglich."""
+    from app.api.core_schemas import InvoiceDraftIn
+    from app.services import invoices as inv
+
+    data = _validated(InvoiceDraftIn, args, "Rechnungsdaten")
+    draft = await inv.create_draft(conn, tenant_id, data, f"mcp:{user.email}")
+    return {
+        "invoice": draft,
+        "hinweis": "Entwurf angelegt. Die Freigabe (Rechnungsnummer, GoBD-Festschreibung) erfolgt ausschließlich in der App.",
+    }
+
+
+async def _create_supplier(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    from app.api.expense_routes import SupplierIn
+    from app.services import receipts as rc
+
+    data = _validated(SupplierIn, args, "Lieferantendaten")
+    return rc.supplier_out(await rc.save_supplier(conn, tenant_id, data.model_dump(), f"mcp:{user.email}"))
+
+
+async def _create_receipt_draft(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    """Legt einen Eingangsbeleg als ENTWURF an. Das Buchen (Festschreibung ins Hauptbuch) bleibt der App vorbehalten."""
+    from app.api.expense_routes import ReceiptIn
+    from app.services import receipts as rc
+
+    data = _validated(ReceiptIn, args, "Belegdaten")
+    receipt = await rc.save_draft(conn, tenant_id, data.model_dump(), f"mcp:{user.email}")
+    return {"receipt": receipt,
+            "hinweis": "Beleg als Entwurf angelegt. Das Buchen erfolgt in der App unter Belege (Festschreibung ist für MCP gesperrt)."}
+
+
+async def _match_bank_receipt(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    """Ordnet eine Bank-Abbuchung einem bereits GEBUCHTEN, offenen Eingangsbeleg zu (Betrag muss exakt passen)."""
+    from app.services import bank as bk
+
+    tx_id, receipt_id = UUID(str(args["transaction_id"])), UUID(str(args["receipt_id"]))
+    try:
+        await bk.match_receipt(conn, tenant_id, tx_id, receipt_id, f"mcp:{user.email}")
+    except bk.BankError as exc:
+        raise ValueError(str(exc)) from exc
+    return {"ok": True, "transaction_id": str(tx_id), "receipt_id": str(receipt_id)}
+
+
+async def _ignore_bank_transaction(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    """Markiert einen offenen Bankumsatz als „ignoriert“ (z. B. private Buchung); mit Begründung im Audit-Protokoll."""
+    from app.services import bank as bk
+
+    note = str(args.get("note") or "").strip()[:500] or None
+    try:
+        await bk.ignore(conn, tenant_id, UUID(str(args["transaction_id"])), note, f"mcp:{user.email}")
+    except bk.BankError as exc:
+        raise ValueError(str(exc)) from exc
+    return {"ok": True, "transaction_id": str(args["transaction_id"])}
 
 
 async def _list_receipts(conn: AsyncConnection, tenant_id: UUID, _u: User, args: dict[str, Any]) -> Any:
@@ -281,6 +348,76 @@ TOOLS: tuple[McpTool, ...] = (
                         "customer_id": {"type": "string"}, "branch_id": {"type": "string"}, "location": {"type": "string"},
                         "notes": {"type": "string"}}},
         _create_appointment,
+        write_draft=True,
+    ),
+    McpTool(
+        "create_invoice_draft", "mcp_invoices", "invoices", "write",
+        "Legt einen Rechnungs-ENTWURF an (nur wenn Entwurfs-Schreibrecht aktiv ist). Der Entwurf wird nicht freigegeben "
+        "und erhält keine Rechnungsnummer; Prüfung und Freigabe erfolgen in der App. Bei Kleinunternehmerregelung "
+        "(§ 19 UStG) wird der Steuerfall automatisch auf 0 % gesetzt. Beträge und Mengen als Zeichenkette (z. B. \"119.00\").",
+        {"type": "object", "required": ["customer_id", "lines"],
+         "properties": {
+             "customer_id": {"type": "string", "description": "UUID des Kunden (siehe list_customers)"},
+             "branch_id": {"type": "string"},
+             "service_date_from": {"type": "string", "description": "ISO-Datum"},
+             "service_date_to": {"type": "string", "description": "ISO-Datum"},
+             "due_days": {"type": "integer", "description": "Zahlungsziel in Tagen (0–120), sonst Kundenstandard"},
+             "intro_text": {"type": "string"}, "closing_text": {"type": "string"},
+             "lines": {"type": "array", "minItems": 1, "maxItems": 500, "items": {
+                 "type": "object", "required": ["description", "quantity", "unit_price"],
+                 "properties": {
+                     "product_id": {"type": "string"}, "description": {"type": "string"},
+                     "quantity": {"type": "string"}, "unit_price": {"type": "string"},
+                     "unit_code": {"type": "string", "description": "UN/ECE-Einheit, Standard C62 (Stück)"},
+                     "tax_case": {"type": "string", "enum": [
+                         "OUT_DE_19", "OUT_DE_7", "OUT_KLEINUNTERNEHMER",
+                         "OUT_EU_B2B_SERVICE", "OUT_EU_B2B_GOODS", "OUT_DRITTLAND_SERVICE"]}}}}}},
+        _create_invoice_draft,
+        write_draft=True,
+    ),
+    McpTool(
+        "create_supplier", "mcp_receipts", "receipts", "write",
+        "Legt einen Lieferanten mit Kontierungsregel an (nur wenn Entwurfs-Schreibrecht aktiv ist). Pflicht: name. "
+        "Optional: country_code, vat_id, default_tax_case, default_category, default_account (4-stellig), iban, bic, notes.",
+        {"type": "object", "required": ["name"],
+         "properties": {"name": {"type": "string"}, "country_code": {"type": "string"}, "vat_id": {"type": "string"},
+                        "default_tax_case": {"type": "string"}, "default_category": {"type": "string"},
+                        "default_account": {"type": "string"}, "iban": {"type": "string"}, "bic": {"type": "string"},
+                        "notes": {"type": "string"}}},
+        _create_supplier,
+        write_draft=True,
+    ),
+    McpTool(
+        "create_receipt_draft", "mcp_receipts", "receipts", "write",
+        "Legt einen Eingangsbeleg als ENTWURF an (nur wenn Entwurfs-Schreibrecht aktiv ist); gebucht wird er in der App. "
+        "Beträge als Zeichenkette (z. B. \"119.00\"). supplier_id siehe list_suppliers.",
+        {"type": "object", "required": ["supplier_id", "receipt_date", "description", "category", "tax_case", "net_amount"],
+         "properties": {"supplier_id": {"type": "string"}, "branch_id": {"type": "string"},
+                        "receipt_date": {"type": "string", "description": "ISO-Datum"}, "service_date": {"type": "string"},
+                        "invoice_number": {"type": "string"}, "description": {"type": "string"},
+                        "category": {"type": "string"}, "tax_case": {"type": "string", "description": "z. B. IN_DE_19, IN_DE_7"},
+                        "net_amount": {"type": "string"}, "tax_amount": {"type": "string"},
+                        "paid_on": {"type": "string"}, "expense_account": {"type": "string"},
+                        "remember_rule": {"type": "boolean"}}},
+        _create_receipt_draft,
+        write_draft=True,
+    ),
+    McpTool(
+        "match_bank_receipt", "mcp_accounting", "accounting", "write",
+        "Ordnet eine Bank-Abbuchung (transaction_id) einem gebuchten, offenen Eingangsbeleg (receipt_id) zu. Der Betrag muss "
+        "exakt passen; der Beleg gilt danach als bezahlt (nur wenn Entwurfs-Schreibrecht aktiv ist).",
+        {"type": "object", "required": ["transaction_id", "receipt_id"],
+         "properties": {"transaction_id": {"type": "string"}, "receipt_id": {"type": "string"}}},
+        _match_bank_receipt,
+        write_draft=True,
+    ),
+    McpTool(
+        "ignore_bank_transaction", "mcp_accounting", "accounting", "write",
+        "Markiert einen offenen Bankumsatz als ignoriert (z. B. privat), mit Begründung im Audit-Protokoll "
+        "(nur wenn Entwurfs-Schreibrecht aktiv ist).",
+        {"type": "object", "required": ["transaction_id"],
+         "properties": {"transaction_id": {"type": "string"}, "note": {"type": "string"}}},
+        _ignore_bank_transaction,
         write_draft=True,
     ),
     McpTool(
