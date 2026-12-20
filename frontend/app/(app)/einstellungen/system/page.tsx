@@ -427,10 +427,10 @@ function SystemInfo() {
               </Button>
               <Button
                 variant="primary"
-                disabled={applying || sys.update.requested || sys.update.running || !sys.update.updater_ready}
+                disabled={applying || sys.update.requested || sys.update.running || !sys.update.updater_ready || !sys.update.update_available}
                 onClick={() => void applyNow()}
               >
-                {sys.update.running ? "Update läuft …" : sys.update.requested ? "Startet …" : "Update jetzt durchführen"}
+                {sys.update.running ? "Update läuft …" : sys.update.requested ? "Startet …" : sys.update.update_available ? "Update jetzt durchführen" : "Kein Update verfügbar"}
               </Button>
             </div>
           }

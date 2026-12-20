@@ -113,10 +113,8 @@ def status(base: Path = UPDATE_DIR) -> dict[str, Any]:
     update_available = False
     if last_check:
         remote_ver = str(last_check.get("remote_version") or "")
-        remote_sha = str(last_check.get("remote_sha") or "")
-        ver_newer = bool(remote_ver) and _parse_semver(remote_ver) > _parse_semver(__version__)
-        sha_diff = bool(cur_sha and remote_sha and not remote_sha.startswith(cur_sha) and not cur_sha.startswith(remote_sha))
-        update_available = ver_newer or sha_diff
+        # Nur eine höhere Versionsnummer gilt als Update – gleiche Version = nichts anzubieten
+        update_available = bool(remote_ver) and _parse_semver(remote_ver) > _parse_semver(__version__)
     return {
         "current_version": __version__,
         "current_sha": cur_sha,
@@ -189,9 +187,7 @@ async def check_github(*, repo: str | None = None, branch: str | None = None, ba
         except httpx.HTTPError:
             log.debug("VERSION-Abruf übersprungen", exc_info=True)
 
-    cur_sha = _current_sha(base)
     ver_newer = remote_version is not None and _parse_semver(remote_version) > _parse_semver(__version__)
-    sha_diff = bool(cur_sha and remote_sha and not remote_sha.startswith(cur_sha) and not cur_sha.startswith(remote_sha))
     checked: dict[str, Any] = {
         "checked_at": dt.datetime.now(dt.UTC).isoformat(),
         "repo": r,
@@ -205,7 +201,7 @@ async def check_github(*, repo: str | None = None, branch: str | None = None, ba
         "release_name": release_name,
         "release_url": release_url or f"https://github.com/{r}/releases",
         "release_notes": release_notes,
-        "update_available": ver_newer or sha_diff,
+        "update_available": ver_newer,
     }
     _LAST_CHECK_MEM = checked
     _write_json(base / CHECK_FILE, checked)
@@ -230,6 +226,8 @@ def request_update(
     last_run = _read_json(base / STATUS_FILE)
     if last_run and last_run.get("state") == "running":
         raise UpdateError("Ein Update läuft bereits – bitte kurz warten")
+    if not status(base)["update_available"]:
+        raise UpdateError(f"Keine neuere Version verfügbar – OpenEmployed {__version__} ist aktuell")
 
     req = {
         "requested_at": dt.datetime.now(dt.UTC).isoformat(),

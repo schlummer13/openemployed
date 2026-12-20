@@ -114,6 +114,17 @@ def test_github_updater_trigger_and_daily_job(tmp_path: Path) -> None:
     # Mit frischem Heartbeat schreibt request_update eine gültige Trigger-Datei
     (tmp_path / updater.HEARTBEAT_FILE).write_text(dt.datetime.now(dt.UTC).isoformat(), encoding="utf-8")
     (tmp_path / updater.SHA_FILE).write_text("abc123456789", encoding="utf-8")
+    # Gleiche Version auf GitHub → kein Update anbietbar, auch bei anderem Commit
+    (tmp_path / updater.CHECK_FILE).write_text(
+        json.dumps({"remote_version": updater.__version__, "remote_sha": "ffffffffffff"}), encoding="utf-8"
+    )
+    assert updater.status(tmp_path)["update_available"] is False
+    with pytest.raises(updater.UpdateError, match="Keine neuere Version"):
+        updater.request_update("admin@test.de", base=tmp_path)
+
+    # Höhere Version → Update möglich
+    (tmp_path / updater.CHECK_FILE).write_text(json.dumps({"remote_version": "99.0.0", "remote_sha": "ffffffffffff"}), encoding="utf-8")
+    assert updater.status(tmp_path)["update_available"] is True
     st = updater.request_update("admin@test.de", reason="manual", base=tmp_path)
     assert st["updater_ready"] is True
     assert st["requested"] is True
