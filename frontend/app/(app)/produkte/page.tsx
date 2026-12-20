@@ -80,7 +80,7 @@ export default function ProductsPage() {
         actions={
           <>
             <Button onClick={() => setShowInactive((s) => !s)}>{showInactive ? "Inaktive ausblenden" : "Inaktive zeigen"}</Button>
-            <Button variant="primary" onClick={() => { setWarnings([]); setEditing({ id: null, data: { ...EMPTY, tax_case: smallBusiness ? "OUT_KLEINUNTERNEHMER" : "OUT_DE_19" } }); }}>+ Produkt</Button>
+            <Button variant="primary" onClick={() => { setWarnings([]); setEditing({ id: null, data: { ...EMPTY } }); }}>+ Produkt</Button>
           </>
         }
       />
@@ -114,19 +114,25 @@ export default function ProductsPage() {
             <Field label="Preis (€)">
               <Input required inputMode="decimal" placeholder="0,00" value={d.price} onChange={(e) => set("price", e.target.value)} />
             </Field>
-            <div className="grid grid-cols-2 gap-2">
-              <Field label="Preis ist">
-                <Select value={d.price_basis} onChange={(e) => set("price_basis", e.target.value as Product["price_basis"])}>
-                  <option value="net">netto (B2B)</option>
-                  <option value="gross">brutto (B2C)</option>
-                </Select>
-              </Field>
-              <Field label="USt">
-                <Select value={d.tax_case} onChange={(e) => set("tax_case", e.target.value as Product["tax_case"])}>
-                  {TAX_CASES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                </Select>
-              </Field>
-            </div>
+            {smallBusiness ? (
+              <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-white/5 dark:text-slate-300 md:col-span-2">
+                Kleinunternehmer (§ 19 UStG): Preise sind Endpreise, es wird keine Umsatzsteuer ausgewiesen.
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Preis ist">
+                  <Select value={d.price_basis} onChange={(e) => set("price_basis", e.target.value as Product["price_basis"])}>
+                    <option value="net">netto (B2B)</option>
+                    <option value="gross">brutto (B2C)</option>
+                  </Select>
+                </Field>
+                <Field label="USt">
+                  <Select value={d.tax_case} onChange={(e) => set("tax_case", e.target.value as Product["tax_case"])}>
+                    {TAX_CASES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </Select>
+                </Field>
+              </div>
+            )}
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={d.active} onChange={(e) => set("active", e.target.checked)} />
               Aktiv (auswählbar in Rechnungen)
@@ -147,7 +153,7 @@ export default function ProductsPage() {
                 <th className="pb-2 font-medium">Bezeichnung</th>
                 <th className="pb-2 font-medium">Abrechnung</th>
                 <th className="pb-2 text-right font-medium">Preis</th>
-                <th className="pb-2 font-medium">USt</th>
+                {!smallBusiness && <th className="pb-2 font-medium">USt</th>}
                 <th className="pb-2" />
               </tr>
             }
@@ -160,9 +166,9 @@ export default function ProductsPage() {
                 </td>
                 <td className="py-2">{BILLING.find(([v]) => v === p.billing)?.[1]} · {unitLabel(p.unit_code)}</td>
                 <td className="py-2 text-right tabular">
-                  {formatEuro(p.price)} <span className="text-xs text-slate-500">{p.price_basis === "net" ? "netto" : "brutto"}</span>
+                  {formatEuro(p.price)}{!smallBusiness && <span className="ml-1 text-xs text-slate-500">{p.price_basis === "net" ? "netto" : "brutto"}</span>}
                 </td>
-                <td className="py-2">{TAX_CASES.find(([v]) => v === p.tax_case)?.[1] ?? p.tax_case}</td>
+                {!smallBusiness && <td className="py-2">{TAX_CASES.find(([v]) => v === p.tax_case)?.[1] ?? p.tax_case}</td>}
                 <td className="py-2 text-right">
                   <Button onClick={() => { setWarnings([]); setEditing({ id: p.id, data: { ...p, price: toGermanDecimal(p.price) } }); }}>Bearbeiten</Button>
                 </td>

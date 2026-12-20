@@ -673,7 +673,7 @@ async def handle_rpc(
         return _rpc_ok(req_id, {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "openemployed", "version": "1.0.3"},
+            "serverInfo": {"name": "openemployed", "version": "1.0.4"},
         })
 
     s = get_settings()
