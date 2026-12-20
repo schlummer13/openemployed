@@ -59,11 +59,11 @@
       {% if s.seller.bic %}BIC: {{ s.seller.bic }}<br>{% endif %}
       {% if s.seller.email %}{{ s.seller.email }}{% endif %}{% if s.seller.phone %} · {{ s.seller.phone }}{% endif %}</div>
   </div>
+  {% if opts.footer_note %}<div class="note">{{ opts.footer_note }}</div>{% endif %}
   <div class="page"></div>
 </footer>
 
 <div class="head">
-  <div></div>
   <div class="logo">{% if logo %}<img src="{{ logo }}" alt="Logo">{% else %}<strong>{{ s.seller.legal_name }}</strong>{% endif %}</div>
 </div>
 
@@ -138,7 +138,7 @@
   {% if s.closing_text %}<p>{{ s.closing_text }}</p>{% endif %}
 </div>
 
-{% if not credit and not offer and s.seller.iban %}
+{% if not credit and not offer and s.seller.iban and opts.pay_box %}
 <div class="pay">
   {% if girocode %}<img src="{{ girocode }}" alt="GiroCode">{% endif %}
   <div>

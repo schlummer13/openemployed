@@ -112,8 +112,16 @@ function Settings({ initialGroup }: { initialGroup: string }) {
   }, []);
   useEffect(load, [load]);
   const designValue = (k: string): string => String((k in draft ? draft[k] : data?.fields.find((x) => x.key === k)?.value) ?? "");
-  const designQuery = new URLSearchParams({ design: designValue("pdf_design"), accent: designValue("pdf_accent"), font: designValue("pdf_font") }).toString();
+  const designParams = (over: Record<string, string> = {}) => new URLSearchParams({
+    design: designValue("pdf_design"), accent: designValue("pdf_accent"), font: designValue("pdf_font"), font_size: designValue("pdf_font_size"),
+    logo_pos: designValue("pdf_logo_position"), logo_size: designValue("pdf_logo_size"), zebra: designValue("pdf_zebra") || "false",
+    pay_box: designValue("pdf_pay_box") || "true", girocode: designValue("pdf_girocode") || "true", footer_note: designValue("pdf_footer_note"), ...over,
+  }).toString();
+  const designQuery = designParams();
   const [previewHtml, setPreviewHtml] = useState("");
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const layouts = data?.fields.find((x) => x.key === "pdf_design")?.options ?? [];
+  const thumbKey = `${designValue("pdf_accent")}|${designValue("pdf_font")}|${designValue("pdf_font_size")}`;
   useEffect(() => {
     if (group !== "design" || !data) return;
     const t = setTimeout(() => {
@@ -121,8 +129,18 @@ function Settings({ initialGroup }: { initialGroup: string }) {
     }, 350);
     return () => clearTimeout(t);
   }, [group, designQuery, data === null]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (group !== "design" || layouts.length === 0) return;
+    const t = setTimeout(() => {
+      layouts.forEach((l) => {
+        const q = new URLSearchParams({ design: l, accent: designValue("pdf_accent"), font: designValue("pdf_font"), font_size: designValue("pdf_font_size"), sample: "true" });
+        void api<{ html: string }>("GET", `/api/company-profile/design-preview-html?${q.toString()}`).then((r) => setThumbs((p) => ({ ...p, [l]: r.html }))).catch(() => undefined);
+      });
+    }, 500);
+    return () => clearTimeout(t);
+  }, [group, thumbKey, layouts.length]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!data) return <PageSkeleton stats={0} />;
-  const fields = data.fields.filter((f) => f.group === group);
+  const fields = data.fields.filter((f) => f.group === group && !(group === "design" && f.key === "pdf_design"));
   const value = (f: F) => (f.key in draft ? draft[f.key] : f.kind === "secret" ? "" : f.value ?? "");
   const save = async () => {
     setBusy(true);
@@ -171,6 +189,25 @@ function Settings({ initialGroup }: { initialGroup: string }) {
           </Alert>
         </div>
       )}
+      {group === "design" && (
+        <div className="mb-5">
+          <p className="mb-2 text-sm font-medium text-slate-700 dark:text-slate-200">Layout wählen</p>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {layouts.map((l) => {
+              const active = designValue("pdf_design") === l;
+              return (
+                <button key={l} type="button" onClick={() => setDraft({ ...draft, pdf_design: l })}
+                  className={`overflow-hidden rounded-lg border text-left transition ${active ? "border-slate-900 ring-2 ring-slate-900 dark:border-white dark:ring-white" : "border-slate-200 hover:border-slate-400 dark:border-white/10"}`}>
+                  <div className="pointer-events-none relative overflow-hidden bg-slate-200" style={{ height: 1123 * 0.2, width: "100%" }}>
+                    <iframe title={`Layout ${l}`} sandbox="" srcDoc={thumbs[l] ?? ""} tabIndex={-1} style={{ width: 794, height: 1123, border: 0, transform: "scale(0.2)", transformOrigin: "0 0", position: "absolute", left: "50%", marginLeft: -794 * 0.1 }} />
+                  </div>
+                  <div className="px-2 py-1.5 text-xs font-medium capitalize">{l}{active ? " ✓" : ""}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         {fields.map((f) => (
           <Field key={f.key} label={f.label} hint={[f.hint, f.source === "app" ? "in der App gesetzt" : "aus .env"].filter(Boolean).join(" · ")}>
@@ -187,7 +224,7 @@ function Settings({ initialGroup }: { initialGroup: string }) {
       </div>
       {group === "design" && (
         <div className="mt-5">
-          <p className="mb-2 text-xs text-slate-500">Vorschau mit einer Beispielrechnung – aktualisiert sich bei jeder Änderung. Gespeichert wird erst mit „Speichern“.</p>
+          <p className="mb-2 text-xs text-slate-500">Vorschau mit Ihrem Logo und Ihren Firmendaten (Beispielkunde und -positionen) – aktualisiert sich bei jeder Änderung. Gespeichert wird erst mit „Speichern“.</p>
           <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-white/10" style={{ width: 794 * 0.7, height: 1123 * 0.7, maxWidth: "100%" }}>
             <iframe title="Design-Vorschau" sandbox="" srcDoc={previewHtml} style={{ width: 794, height: 1123, border: 0, transform: "scale(0.7)", transformOrigin: "0 0", background: "#e2e8f0" }} />
           </div>

@@ -186,19 +186,35 @@ def test_roles_map_to_token_roles_without_admin_rights() -> None:
     assert "employee" not in mcp_oauth.TOKEN_ROLE
 
 
-def test_design_preview_validates_choice(auth_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_design_preview_uses_company_data_and_validates(auth_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api import core_routes
     from app.einvoice import pdf as pdf_module
 
-    monkeypatch.setattr(pdf_module, "render_design_preview", lambda design, accent, font: b"%PDF-vorschau " + design.encode())
-    ok = auth_client.get("/api/company-profile/design-preview", params={"design": "modern", "accent": "#1d4ed8", "font": "serif"})
-    assert ok.status_code == 200 and ok.headers["content-type"] == "application/pdf" and ok.content.endswith(b"modern")
-    for bad in ({"design": "bunt"}, {"accent": "red"}, {"font": "comic"}):
-        assert auth_client.get("/api/company-profile/design-preview", params=bad).status_code == 422
+    seen: dict[str, Any] = {}
 
+    async def fake_company(_request: Any, sample: bool) -> tuple[Any, Any]:
+        seen["sample"] = sample
+        if sample:
+            return None, None
+        return ({**__import__("app.einvoice.design", fromlist=["x"]).sample_seller(), "legal_name": "Echte Firma GmbH", "iban": "DE89370400440532013000"},
+                "data:image/png;base64,LOGO")
 
-def test_design_preview_html_is_screen_friendly(auth_client: TestClient) -> None:
-    res = auth_client.get("/api/company-profile/design-preview-html", params={"design": "modern", "accent": "#1d4ed8"})
+    def fake_pdf(opts: dict[str, Any], *, seller: Any = None, logo: Any = None) -> bytes:
+        return bytes(b"%PDF-vorschau " + opts["design"].encode() + (b" " + seller["legal_name"].encode() if seller else b""))
+
+    monkeypatch.setattr(core_routes, "_preview_company", fake_company)
+    monkeypatch.setattr(pdf_module, "render_design_preview", fake_pdf)
+
+    res = auth_client.get("/api/company-profile/design-preview-html", params={"design": "band", "accent": "#1d4ed8", "zebra": "true"})
     assert res.status_code == 200
     html = res.json()["html"]
-    assert "Muster GmbH" in html and "background: #1d4ed8" in html and "position: static" in html
-    assert auth_client.get("/api/company-profile/design-preview-html", params={"accent": "rot"}).status_code == 422
+    assert "Echte Firma GmbH" in html and "DE89 3704 0044 0532 0130 00" in html and "data:image/png;base64,LOGO" in html
+    assert "margin: -20mm -20mm 8mm -25mm" in html and "nth-child(even)" in html and "position: static" in html and seen["sample"] is False
+
+    thumb = auth_client.get("/api/company-profile/design-preview-html", params={"design": "minimal", "sample": "true"}).json()["html"]
+    assert "Muster GmbH" in thumb and "LOGO" not in thumb and seen["sample"] is True
+
+    pdf = auth_client.get("/api/company-profile/design-preview", params={"design": "modern"})
+    assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf" and pdf.content.endswith(b"Echte Firma GmbH")
+    for bad in ({"design": "bunt"}, {"accent": "rot"}, {"font": "comic"}, {"logo_pos": "oben"}, {"font_size": "riesig"}):
+        assert auth_client.get("/api/company-profile/design-preview-html", params=bad).status_code == 422, bad

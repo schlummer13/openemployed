@@ -342,29 +342,66 @@ async def invoice_deliveries(request: Request, invoice_id: UUID, _u: CurrentUser
 # ───────────────────────── PDF-Design ─────────────────────────
 
 
-def _check_design(design: str, accent: str, font: str) -> None:
-    from app.einvoice import pdf as pdf_module
+def _preview_opts(
+    design: str | None, accent: str | None, font: str | None, font_size: str | None, logo_pos: str | None,
+    logo_size: str | None, zebra: bool | None, pay_box: bool | None, girocode: bool | None, footer_note: str | None,
+) -> dict[str, Any]:
+    """Prüft die Vorschau-Angaben streng und liefert die wirksamen Optionen (nicht gesetzte Werte = gespeicherte Einstellung)."""
+    from app.einvoice import design as dsg
 
-    if design not in pdf_module.DESIGNS or font not in ("sans", "serif") or not pdf_module._HEX.match(accent):
-        raise HTTPException(422, "Ungültige Design-Auswahl")
+    for key, value in (("design", design), ("font", font), ("font_size", font_size), ("logo_pos", logo_pos), ("logo_size", logo_size)):
+        if value is not None and value not in dsg.CHOICES[key]:
+            raise HTTPException(422, "Ungültige Design-Auswahl")
+    if accent is not None and not dsg.HEX.match(accent):
+        raise HTTPException(422, "Ungültige Akzentfarbe")
+    given = {"design": design, "accent": accent, "font": font, "font_size": font_size, "logo_pos": logo_pos, "logo_size": logo_size,
+             "zebra": zebra, "pay_box": pay_box, "girocode": girocode, "footer_note": footer_note}
+    return dsg.design_opts({k: v for k, v in given.items() if v is not None})
+
+
+async def _preview_company(request: Request, sample: bool) -> tuple[dict[str, Any] | None, str | None]:
+    """Echte Firmendaten und Logo für die Vorschau (sofern erfasst); sonst Beispieldaten."""
+    from app.einvoice import pdf as pdf_module
+    from app.services import invoices as inv
+    from app.services.masterdata import current_company_profile
+
+    if sample:
+        return None, None
+
+    async def op(conn: AsyncConnection) -> tuple[dict[str, Any] | None, str | None]:
+        profile = await current_company_profile(conn, tenant(), inv.today_berlin())
+        logo = await docs.active_logo(conn, tenant())
+        return (inv._seller(profile) if profile else None), (pdf_module.logo_data_uri(*logo) if logo else None)
+
+    return await run(request, op)
 
 
 @router.get("/company-profile/design-preview-html", tags=["firma"])
-async def design_preview_html(_u: CurrentUser, design: str = "klassisch", accent: str = "#0f172a", font: str = "sans") -> dict[str, str]:
-    """Live-Vorschau als HTML (wird im Browser in einem gesperrten iframe angezeigt)."""
+async def design_preview_html(
+    request: Request, _u: CurrentUser, design: str | None = None, accent: str | None = None, font: str | None = None,
+    font_size: str | None = None, logo_pos: str | None = None, logo_size: str | None = None, zebra: bool | None = None,
+    pay_box: bool | None = None, girocode: bool | None = None, footer_note: str | None = None, sample: bool = False,
+) -> dict[str, str]:
+    """Live-Vorschau als HTML mit den echten Firmendaten und dem Logo (``sample=1``: nur Beispieldaten, für die Layout-Auswahl)."""
     from app.einvoice import pdf as pdf_module
 
-    _check_design(design, accent, font)
-    return {"html": pdf_module.render_design_preview_html(design, accent, font)}
+    opts = _preview_opts(design, accent, font, font_size, logo_pos, logo_size, zebra, pay_box, girocode, footer_note)
+    seller, logo = await _preview_company(request, sample)
+    return {"html": pdf_module.render_design_preview_html(opts, seller=seller, logo=logo)}
 
 
 @router.get("/company-profile/design-preview", tags=["firma"], response_class=Response)
-async def design_preview(_u: CurrentUser, design: str = "klassisch", accent: str = "#0f172a", font: str = "sans") -> Response:
-    """Beispielrechnung als PDF im gewählten Design (zum Ausprobieren, bevor es gespeichert wird)."""
+async def design_preview(
+    request: Request, _u: CurrentUser, design: str | None = None, accent: str | None = None, font: str | None = None,
+    font_size: str | None = None, logo_pos: str | None = None, logo_size: str | None = None, zebra: bool | None = None,
+    pay_box: bool | None = None, girocode: bool | None = None, footer_note: str | None = None,
+) -> Response:
+    """Beispielrechnung als echtes PDF im gewählten Design (zum Ausprobieren, bevor es gespeichert wird)."""
     from app.einvoice import pdf as pdf_module
 
-    _check_design(design, accent, font)
-    content = await asyncio.to_thread(pdf_module.render_design_preview, design, accent, font)
+    opts = _preview_opts(design, accent, font, font_size, logo_pos, logo_size, zebra, pay_box, girocode, footer_note)
+    seller, logo = await _preview_company(request, False)
+    content = await asyncio.to_thread(lambda: pdf_module.render_design_preview(opts, seller=seller, logo=logo))
     return Response(content, media_type="application/pdf", headers={"Content-Disposition": 'inline; filename="vorschau.pdf"'})
 
 
