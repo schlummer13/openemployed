@@ -251,3 +251,32 @@ async def test_mcp_update_product_changes_only_given_fields(monkeypatch: pytest.
         await mcp_server._update_product(None, uuid.uuid4(), user, {"sku": "GIBT-ES-NICHT", "price": "1"})  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="id oder sku"):
         await mcp_server._update_product(None, uuid.uuid4(), user, {"price": "1"})  # type: ignore[arg-type]
+
+
+async def test_mcp_update_finance_settings_merges_and_validates(monkeypatch: pytest.MonkeyPatch) -> None:
+    import uuid
+    from decimal import Decimal
+
+    from app.services import finance, mcp_server
+
+    state = {"min_liquidity": Decimal("5000.00"), "monthly_fixed_costs": Decimal("0.00"), "offer_followup_days": 7,
+             "offer_auto_reminder": False, "welcome_mail": True}
+    saved: dict[str, object] = {}
+
+    async def fake_settings(_c: object, _t: object) -> dict[str, object]:
+        return dict(state)
+
+    async def fake_save(_c: object, _t: object, data: dict[str, object], actor: str) -> dict[str, object]:
+        saved.update(data=data, actor=actor)
+        return data
+
+    monkeypatch.setattr(finance, "settings", fake_settings)
+    monkeypatch.setattr(finance, "save_settings", fake_save)
+    user = type("U", (), {"email": "admin@test.de"})()
+    await mcp_server._update_finance_settings(None, uuid.uuid4(), user, {"min_liquidity": "100.00"})  # type: ignore[arg-type]
+    data = saved["data"]
+    assert data["min_liquidity"] == Decimal("100.00") and data["offer_followup_days"] == 7 and data["welcome_mail"] is True  # type: ignore[index]
+    assert saved["actor"] == "mcp:admin@test.de"
+    for bad in ({"min_liquidity": "-1"}, {"offer_followup_days": 1}, {"unbekannt": 1}, {}):
+        with pytest.raises(ValueError):
+            await mcp_server._update_finance_settings(None, uuid.uuid4(), user, bad)  # type: ignore[arg-type]

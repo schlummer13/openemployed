@@ -221,6 +221,29 @@ async def _update_product(conn: AsyncConnection, tenant_id: UUID, user: User, ar
     return md.product_out(await md.update_product(conn, tenant_id, match["id"], data, f"mcp:{user.email}"))
 
 
+async def _get_finance_settings(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    from app.services import finance
+
+    return await finance.settings(conn, tenant_id)
+
+
+async def _update_finance_settings(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    """Ändert Liquiditäts-Einstellungen (Mindestreserve, monatliche Fixkosten …); nicht genannte Werte bleiben unverändert."""
+    from app.api.automation_routes import FinanceSettingsIn
+    from app.services import finance
+
+    allowed = {"min_liquidity", "monthly_fixed_costs", "offer_followup_days", "offer_auto_reminder", "welcome_mail"}
+    unknown = set(args) - allowed
+    if unknown or not args:
+        raise ValueError("Erlaubt: " + ", ".join(sorted(allowed)))
+    current = await finance.settings(conn, tenant_id)
+    merged = {k: (str(v) if k in ("min_liquidity", "monthly_fixed_costs") else v) for k, v in current.items() if k in allowed}
+    data = _validated(FinanceSettingsIn, {**merged, **args}, "Finanz-Einstellungen")
+    if data.min_liquidity < 0 or data.monthly_fixed_costs < 0 or not 2 <= data.offer_followup_days <= 60:
+        raise ValueError("Werte ungültig (Beträge nicht negativ, Nachfassen 2 bis 60 Tage)")
+    return await finance.save_settings(conn, tenant_id, data.model_dump(), f"mcp:{user.email}")
+
+
 async def _create_supplier(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
     from app.api.expense_routes import SupplierIn
     from app.services import receipts as rc
@@ -529,6 +552,24 @@ TOOLS: tuple[McpTool, ...] = (
         _list_suppliers,
     ),
     McpTool(
+        "get_finance_settings", "mcp_accounting", "accounting", "read",
+        "Liefert die Liquiditäts-Einstellungen: Mindestreserve (min_liquidity), monatliche Fixkosten, Nachfass-Tage für Angebote.",
+        {"type": "object", "properties": {}},
+        _get_finance_settings,
+    ),
+    McpTool(
+        "update_finance_settings", "mcp_accounting", "accounting", "write",
+        "Ändert Liquiditäts-Einstellungen (nur wenn Entwurfs-Schreibrecht aktiv ist). Nur genannte Werte werden geändert: "
+        "min_liquidity (Mindestreserve in Euro, Zeichenkette, z. B. \"100.00\"), monthly_fixed_costs, offer_followup_days (2 bis 60), "
+        "offer_auto_reminder, welcome_mail.",
+        {"type": "object",
+         "properties": {"min_liquidity": {"type": "string"}, "monthly_fixed_costs": {"type": "string"},
+                        "offer_followup_days": {"type": "integer"}, "offer_auto_reminder": {"type": "boolean"},
+                        "welcome_mail": {"type": "boolean"}}},
+        _update_finance_settings,
+        write_draft=True,
+    ),
+    McpTool(
         "get_balances", "mcp_accounting", "accounting", "read",
         "Liefert die Summen- und Saldenliste (SuSa) für einen Zeitraum (optional je Niederlassung).",
         {"type": "object", "properties": {"start": {"type": "string"}, "end": {"type": "string"}, "branch_id": {"type": "string"}}},
@@ -673,7 +714,7 @@ async def handle_rpc(
         return _rpc_ok(req_id, {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "openemployed", "version": "1.0.4"},
+            "serverInfo": {"name": "openemployed", "version": "1.0.5"},
         })
 
     s = get_settings()

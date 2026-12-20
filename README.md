@@ -11,7 +11,7 @@ Rechnungen, Buchhaltung, **Lohn**, Personal, **Terminkalender**, **Niederlassung
 selbst gehostet, GoBD-konform und offen bis zur letzten Zeile.
 
 [![Lizenz: AGPL-3.0](https://img.shields.io/badge/Lizenz-AGPL--3.0-0d6662?style=for-the-badge)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.0.4-2bbcac?style=for-the-badge)](VERSION)
+[![Version](https://img.shields.io/badge/Version-1.0.5-2bbcac?style=for-the-badge)](VERSION)
 [![Self-Hosted](https://img.shields.io/badge/Self--Hosted-Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)](#schnellstart)
 
 [**Schnellstart**](#schnellstart) · [Funktionen](#was-openemployed-kann) · [Lokal ausprobieren](docs/lokal-testen.md) ·
