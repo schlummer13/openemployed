@@ -10,15 +10,27 @@ import { api, HttpError } from "@/lib/http";
 interface Item { key: string; label: string; done: boolean; hint: string; href: string | null; manual?: boolean; done_by?: string | null }
 interface Setup { items: Item[]; done: number; total: number }
 
-/** Checkliste für den Produktivstart – verschwindet, sobald alles erledigt ist (oder eingeklappt wurde). */
+/** Checkliste für den Produktivstart – verschwindet, sobald alles erledigt ist, und lässt sich jederzeit dauerhaft ausblenden. */
 export function SetupCard() {
   const [data, setData] = useState<Setup | null>(null);
   const [open, setOpen] = useState(true);
+  const [dismissed, setDismissed] = useState(false);
   const { toast } = useFeedback();
   const load = useCallback(() => { void api<Setup>("GET", "/api/setup").then(setData).catch(() => undefined); }, []);
   useEffect(load, [load]);
-  useEffect(() => { try { if (localStorage.getItem("setup.collapsed") === "1") setOpen(false); } catch { /* ohne Speicher */ } }, []);
-  if (!data || data.done === data.total) return null;
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("setup.collapsed") === "1") setOpen(false);
+      if (localStorage.getItem("setup.dismissed") === "1") setDismissed(true);
+    } catch { /* ohne Speicher */ }
+  }, []);
+  if (!data || data.done === data.total || dismissed) return null;
+
+  const dismiss = () => {
+    try { localStorage.setItem("setup.dismissed", "1"); } catch { /* ohne Speicher */ }
+    setDismissed(true);
+    toast("Einrichtung ausgeblendet – sie bleibt unter „Einrichtung“ im Menü erreichbar.");
+  };
 
   const toggle = () => setOpen((o) => { try { localStorage.setItem("setup.collapsed", o ? "1" : "0"); } catch { /* ohne Speicher */ } return !o; });
   const mark = async (item: Item) => {
@@ -32,7 +44,8 @@ export function SetupCard() {
   const open_ = data.items.filter((i) => !i.done);
   return (
     <Card className="!p-0">
-      <button type="button" onClick={toggle} aria-expanded={open} className="flex w-full items-center gap-4 px-5 py-4 text-left sm:px-6">
+      <div className="flex items-center">
+      <button type="button" onClick={toggle} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-4 px-5 py-4 text-left sm:px-6">
         <span className="relative grid size-11 shrink-0 place-items-center">
           <svg viewBox="0 0 36 36" className="absolute inset-0 -rotate-90" aria-hidden="true">
             <circle cx="18" cy="18" r="15.5" fill="none" strokeWidth="3" className="stroke-slate-100 dark:stroke-white/10" />
@@ -47,6 +60,9 @@ export function SetupCard() {
         </span>
         <Icon name="chevron" className={`size-4 shrink-0 text-slate-400 transition ${open ? "rotate-90" : ""}`} />
       </button>
+      <button type="button" onClick={dismiss} className="mr-4 shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 sm:mr-5 dark:hover:bg-white/10 dark:hover:text-slate-200"
+        title="Dauerhaft ausblenden">Ausblenden</button>
+      </div>
       {open && (
         <ul className="grid gap-px border-t border-slate-100 bg-slate-100 sm:grid-cols-2 dark:border-white/5 dark:bg-white/5">
           {data.items.map((i) => (
