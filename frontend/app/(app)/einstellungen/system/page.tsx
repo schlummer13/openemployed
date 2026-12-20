@@ -237,6 +237,44 @@ function Settings({ initialGroup }: { initialGroup: string }) {
       </div>
       {group === "ai" && mcp && (
         <div className="mt-6 space-y-4 border-t border-slate-100 pt-5 dark:border-white/5">
+          <div className="rounded-xl border border-brand-200 bg-brand-50/60 p-4 dark:border-brand-500/30 dark:bg-brand-500/10">
+            <h3 className="text-sm font-semibold">Mit Claude verbinden (benutzerdefinierter Konnektor)</h3>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+              Kein Schlüssel nötig: Claude meldet dich über die Anmeldung von OpenEmployed an und bekommt nur die Rechte deiner Rolle.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <code className="min-w-0 flex-1 break-all rounded-lg bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:bg-slate-900 dark:text-slate-100">{mcp.endpoint}</code>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  void navigator.clipboard.writeText(mcp.endpoint).then(
+                    () => toast("Adresse kopiert – jetzt in Claude einfügen."),
+                    () => toast("Kopieren nicht möglich – bitte die Adresse markieren und kopieren.", "error"),
+                  );
+                }}
+              >
+                Adresse kopieren
+              </Button>
+            </div>
+            <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs text-slate-600 dark:text-slate-300">
+              <li>In Claude: <strong>Einstellungen → Konnektoren → Benutzerdefinierten Konnektor hinzufügen</strong>.</li>
+              <li>Name <strong>OpenEmployed</strong> eintragen und die Adresse oben als URL einfügen (Erweiterte Einstellungen leer lassen).</li>
+              <li><strong>Hinzufügen → Verbinden</strong> klicken, bei OpenEmployed anmelden und den Zugriff erlauben.</li>
+            </ol>
+            {!mcp.enabled && (
+              <p className="mt-3 text-xs font-medium text-amber-700 dark:text-amber-300">
+                Der MCP-Server ist ausgeschaltet – oben „MCP-Server aktivieren“ einschalten und speichern, sonst lehnt Claude die Verbindung ab.
+              </p>
+            )}
+            {mcp.enabled && !mcp.allow_drafts && (
+              <p className="mt-3 text-xs text-slate-500">Zum Anlegen von Entwürfen, Belegen und Kontakten zusätzlich „Entwürfe anlegen erlauben“ einschalten.</p>
+            )}
+            {!mcp.endpoint.startsWith("https://") && (
+              <p className="mt-3 text-xs font-medium text-amber-700 dark:text-amber-300">
+                Claude erreicht nur öffentliche https-Adressen. Die Basis-Adresse der App (APP_ORIGIN) steht auf {mcp.endpoint.split("/api")[0]}.
+              </p>
+            )}
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold">Aktive MCP-Module ({mcp.active_modules} / {mcp.total_modules})</h3>

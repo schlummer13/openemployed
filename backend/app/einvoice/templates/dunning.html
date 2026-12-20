@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>{{ s.title }} {{ number }}</title>
 <style>
-  @page { size: A4; margin: 20mm 20mm 40mm 25mm;
+  @page { size: A4; margin: 20mm 20mm 36mm 25mm;
     @bottom-left { content: element(footer); width: 165mm; vertical-align: top; padding-top: 5mm; } }
   * { box-sizing: border-box; }
   body { font-family: "DejaVu Sans", sans-serif; font-size: 9.5pt; color: #0f172a; line-height: 1.4; }
@@ -32,9 +32,10 @@
 </head>
 <body>
 <footer><div class="cols">
-  <div>{{ s.seller.legal_name }}<br>{{ s.seller.street }}<br>{{ s.seller.postal_code }} {{ s.seller.city }}<br>{{ s.seller.legal_form | director_label }}: {{ s.seller.managing_directors | join(", ") }}</div>
-  <div>{% if s.seller.register_court %}{{ s.seller.register_court }}<br>{{ s.seller.register_number }}<br>{% endif %}{% if s.seller.vat_id %}USt-IdNr: {{ s.seller.vat_id }}{% endif %}</div>
-  <div>{% if s.seller.bank_name %}{{ s.seller.bank_name }}<br>{% endif %}{% if s.seller.iban %}IBAN: {{ s.seller.iban | iban }}<br>{% endif %}{% if s.seller.email %}{{ s.seller.email }}{% endif %}</div>
+  <div><span class="lbl">Anschrift</span>{{ s.seller.legal_name }}<br>{{ s.seller.street }}<br>{{ s.seller.postal_code }} {{ s.seller.city }}{% if s.seller.managing_directors %}<br>{{ s.seller.legal_form | director_label }}: {{ s.seller.managing_directors | join(", ") }}{% endif %}</div>
+  <div><span class="lbl">Register &amp; Steuer</span>{% if s.seller.register_court %}{{ s.seller.register_court }}<br>{{ s.seller.register_number }}<br>{% endif %}{% if s.seller.vat_id %}USt-IdNr: {{ s.seller.vat_id }}{% endif %}</div>
+  <div><span class="lbl">Bankverbindung</span>{% if s.seller.bank_name %}{{ s.seller.bank_name }}<br>{% endif %}{% if s.seller.iban %}IBAN: {{ s.seller.iban | iban }}{% endif %}</div>
+  {% if s.seller.email %}<div><span class="lbl">Kontakt</span>{{ s.seller.email }}</div>{% endif %}
 </div>{% if opts.footer_note %}<div class="note">{{ opts.footer_note }}</div>{% endif %}</footer>
 
 <div class="head"><div class="logo">{% if logo %}<img src="{{ logo }}" alt="Logo">{% else %}<strong>{{ s.seller.legal_name }}</strong>{% endif %}</div></div>

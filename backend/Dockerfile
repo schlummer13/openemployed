@@ -4,9 +4,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# WeasyPrint (PDF) braucht Pango/HarfBuzz; DejaVu-Schriften werden ins PDF/A eingebettet
+# WeasyPrint (PDF) braucht Pango/HarfBuzz; die Schriften (Inter, Liberation, DejaVu als Rückfall) werden ins PDF/A eingebettet
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core \
+    && apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core fonts-inter fonts-liberation2 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

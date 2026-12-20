@@ -288,8 +288,8 @@ def test_pdf_design_css_is_safe_and_varies_by_layout() -> None:
     assert len(set(css.values())) == len(dsg.LAYOUTS)           # alle Layouts unterscheiden sich
     assert "background: #1d4ed8" in css["modern"]
     assert "margin: -20mm -20mm 8mm -25mm" in css["band"]        # farbiges Kopfband über die ganze Breite
-    assert "border-left: 1.6mm solid #1d4ed8" in css["seitenleiste"]
-    assert "DejaVu Serif" in css["elegant"]
+    assert "position: fixed" in css["seitenleiste"] and "width: 7mm" in css["seitenleiste"]
+    assert "Liberation Serif" in css["elegant"]
     assert "font-size: 8.0pt" in css["kompakt"]
 
     opts = dsg.design_opts({"logo_pos": "links", "logo_size": "gross", "zebra": True, "font_size": "gross"})
