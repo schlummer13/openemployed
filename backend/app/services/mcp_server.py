@@ -172,6 +172,33 @@ async def _create_invoice_draft(conn: AsyncConnection, tenant_id: UUID, user: Us
     }
 
 
+async def _list_products(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    from app.services import masterdata as md
+
+    query = str(args.get("query") or "").strip().lower()
+    rows = [md.product_out(r) for r in await md.list_products(conn, tenant_id, False)]
+    if query:
+        rows = [r for r in rows if query in str(r["name"]).lower() or query in str(r["sku"]).lower()]
+    return rows[: max(1, min(int(args.get("limit") or 50), 200))]
+
+
+async def _create_customer(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    """Legt einen Kunden/Kontakt an. Es wird keine Willkommens-Mail versendet (das passiert nur in der App)."""
+    from app.api.core_schemas import CustomerIn
+    from app.services import masterdata as md
+
+    data = _validated(CustomerIn, args, "Kundendaten")
+    return md.customer_out(await md.create_customer(conn, tenant_id, data, f"mcp:{user.email}"))
+
+
+async def _create_product(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    from app.api.core_schemas import ProductIn
+    from app.services import masterdata as md
+
+    data = _validated(ProductIn, args, "Produktdaten")
+    return md.product_out(await md.create_product(conn, tenant_id, data, f"mcp:{user.email}"))
+
+
 async def _create_supplier(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
     from app.api.expense_routes import SupplierIn
     from app.services import receipts as rc
@@ -326,6 +353,40 @@ TOOLS: tuple[McpTool, ...] = (
         "Listet Kunden auf (optional gefiltert nach Name oder Kundennummer).",
         {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}},
         _list_customers,
+    ),
+    McpTool(
+        "list_products", "mcp_invoices", "sales", "read",
+        "Listet aktive Produkte und Dienstleistungen (optional gefiltert nach Name oder Artikelnummer).",
+        {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}},
+        _list_products,
+    ),
+    McpTool(
+        "create_customer", "mcp_invoices", "sales", "write",
+        "Legt einen Kunden bzw. Kontakt an (nur wenn Entwurfs-Schreibrecht aktiv ist; es wird keine Willkommens-Mail gesendet). "
+        "customer_type: \"b2b\" (Firma, company_name Pflicht) oder \"b2c\" (Privatperson, first_name und last_name Pflicht). "
+        "Pflicht außerdem: email, street, postal_code, city. Optional: phone, country_code (Standard DE), vat_id, "
+        "buyer_reference, payment_terms_days, currency, einvoice_format (facturx|xrechnung), peppol_id, notes.",
+        {"type": "object", "required": ["customer_type", "email", "street", "postal_code", "city"],
+         "properties": {"customer_type": {"type": "string"}, "company_name": {"type": "string"}, "first_name": {"type": "string"},
+                        "last_name": {"type": "string"}, "email": {"type": "string"}, "phone": {"type": "string"},
+                        "street": {"type": "string"}, "postal_code": {"type": "string"}, "city": {"type": "string"},
+                        "country_code": {"type": "string"}, "vat_id": {"type": "string"}, "buyer_reference": {"type": "string"},
+                        "payment_terms_days": {"type": "integer"}, "currency": {"type": "string"},
+                        "einvoice_format": {"type": "string"}, "peppol_id": {"type": "string"}, "notes": {"type": "string"}}},
+        _create_customer,
+        write_draft=True,
+    ),
+    McpTool(
+        "create_product", "mcp_invoices", "sales", "write",
+        "Legt ein Produkt oder eine Dienstleistung an (nur wenn Entwurfs-Schreibrecht aktiv ist). Pflicht: sku (Artikelnummer), "
+        "name, price (Zeichenkette, z. B. \"95.00\"). Optional: description, unit_code (z. B. HUR, MON, C62), "
+        "price_basis (net|gross), tax_case (z. B. OUT_DE_19, OUT_DE_7), billing (one_time|monthly|yearly|hourly), active.",
+        {"type": "object", "required": ["sku", "name", "price"],
+         "properties": {"sku": {"type": "string"}, "name": {"type": "string"}, "description": {"type": "string"},
+                        "unit_code": {"type": "string"}, "price": {"type": "string"}, "price_basis": {"type": "string"},
+                        "tax_case": {"type": "string"}, "billing": {"type": "string"}, "active": {"type": "boolean"}}},
+        _create_product,
+        write_draft=True,
     ),
     McpTool(
         "list_invoices", "mcp_invoices", "invoices", "read",

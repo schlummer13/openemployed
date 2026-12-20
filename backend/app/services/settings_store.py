@@ -109,7 +109,7 @@ FIELDS: tuple[Field, ...] = (
     Field("mcp_handbook", "ai", "MCP: Handbuch & Archiv-Suche", "bool",
           hint="Volltextsuche im Handbuch und im GoBD-Dokumentenarchiv"),
     Field("mcp_allow_drafts", "ai", "MCP: Entwürfe anlegen erlauben", "bool",
-          hint="Erlaubt Entwürfe (Rechnung, Beleg, Termin) und Bank-Zuordnungen – Festschreibung, Storno, Lohn & SEPA bleiben gesperrt"),
+          hint="Erlaubt Entwürfe, Kunden, Produkte und Bank-Zuordnungen – Festschreibung, Storno, Lohn & SEPA bleiben gesperrt"),
     Field("ai_provider", "ai", "Optionale Cloud-KI (Belegerkennung)", "select", ("none", "anthropic"),
           hint="none = aus (empfohlen); anthropic = optionale Claude-API für PDF-Auslesung"),
     Field("anthropic_api_key", "ai", "Anthropic API-Schlüssel (optional)", "secret",

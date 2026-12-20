@@ -282,3 +282,52 @@ def test_pdf_design_css_is_safe_and_varies_by_layout() -> None:
     html = pdf_module.render_html("VORSCHAU", pdf_module.sample_snapshot(), logo_data_uri=None,
                                   css=pdf_module.design_css("modern", "#1d4ed8", "serif"))
     assert "Muster GmbH" in html and "1.582,70" in html and "background: #1d4ed8" in html
+
+
+async def test_mcp_customer_and_product_creation_is_gated_and_validated(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import masterdata as md
+
+    s = get_settings()
+    orig = {k: getattr(s, k) for k in ("mcp_enabled", "mcp_invoices", "mcp_allow_drafts")}
+    admin, advisor = _make_user("admin"), _make_user("advisor")
+    seen: dict[str, Any] = {}
+
+    async def fake_customer(conn: Any, tenant_id: Any, data: Any, actor: str) -> dict[str, Any]:
+        seen["customer"] = (data.company_name, actor)
+        return {"id": uuid.uuid4()}
+
+    async def fake_product(conn: Any, tenant_id: Any, data: Any, actor: str) -> dict[str, Any]:
+        seen["product"] = (data.sku, str(data.price), actor)
+        return {"id": uuid.uuid4()}
+
+    monkeypatch.setattr(md, "create_customer", fake_customer)
+    monkeypatch.setattr(md, "create_product", fake_product)
+    monkeypatch.setattr(md, "customer_out", lambda r: {"id": str(r["id"])})
+    monkeypatch.setattr(md, "product_out", lambda r: {"id": str(r["id"])})
+    names = {"create_customer", "create_product"}
+    try:
+        for k in ("mcp_enabled", "mcp_invoices"):
+            object.__setattr__(s, k, True)
+        object.__setattr__(s, "mcp_allow_drafts", False)
+        assert not names & {t.name for t in mcp_server.enabled_tools_for(admin)}
+        object.__setattr__(s, "mcp_allow_drafts", True)
+        assert names <= {t.name for t in mcp_server.enabled_tools_for(admin)}
+        assert not names & {t.name for t in mcp_server.enabled_tools_for(advisor)}
+
+        def call(name: str, arguments: dict[str, Any]) -> Any:
+            return mcp_server.handle_rpc(
+                None, uuid.uuid4(), admin,  # type: ignore[arg-type]
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+
+        ok = await call("create_customer", {"customer_type": "b2b", "company_name": "Beispiel AG", "email": "info@beispiel.example",
+                                            "street": "Weg 1", "postal_code": "50667", "city": "Köln"})
+        assert ok["result"]["isError"] is False and seen["customer"] == ("Beispiel AG", f"mcp:{admin.email}")
+        bad = await call("create_customer", {"customer_type": "b2b", "email": "kaputt", "street": "x", "postal_code": "1", "city": "y"})
+        assert bad["result"]["isError"] is True
+        prod = await call("create_product", {"sku": "BERATUNG-1", "name": "Beratung", "price": "95.00", "unit_code": "HUR"})
+        assert prod["result"]["isError"] is False and seen["product"][0] == "BERATUNG-1" and seen["product"][2] == f"mcp:{admin.email}"
+        assert (await call("create_product", {"sku": "bad sku!", "name": "x", "price": "1"}))["result"]["isError"] is True
+        assert (await call("create_product", {"sku": "A", "name": "x", "price": "-5"}))["result"]["isError"] is True
+    finally:
+        for k, v in orig.items():
+            object.__setattr__(s, k, v)

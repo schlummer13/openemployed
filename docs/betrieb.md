@@ -181,7 +181,7 @@ bzw. „Steuerberater“ (Verwaltung, Benutzer und Einstellungen sind nie mögli
 („Claude · <E-Mail>“) jederzeit widerrufen. Technisch: OAuth 2.1 mit PKCE und dynamischer Client-Registrierung; nginx muss
 `/.well-known/oauth-*` an das Backend weiterreichen (Vorlage `infra/nginx/openemployed.conf` enthält das).
 
-Mit der Option „Entwürfe anlegen“ kann Claude zusätzlich: Rechnungs-Entwürfe (`create_invoice_draft`), Beleg-Entwürfe
+Mit der Option „Entwürfe anlegen“ kann Claude zusätzlich: Rechnungs-Entwürfe (`create_invoice_draft`), Kunden/Kontakte (`create_customer`), Produkte und Dienstleistungen (`create_product`), Beleg-Entwürfe
 (`create_receipt_draft`), Lieferanten (`create_supplier`), Termine (`create_appointment`) sowie Bankumsätze einem gebuchten Beleg
 zuordnen (`match_bank_receipt`) oder ignorieren (`ignore_bank_transaction`). Nummernvergabe, Buchen und Festschreibung bleiben
 der App vorbehalten.
