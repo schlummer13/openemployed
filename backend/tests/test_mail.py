@@ -134,6 +134,32 @@ async def test_send_with_app_password(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "login:rechnungen@beispiel.de" in _FakeSMTP.calls
 
 
+async def test_send_via_smtp_relay_is_encrypted_without_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SMTP-Relay (IP-Freigabe): TLS ja, Anmeldung nein; ein Belegeingang per IMAP ist damit nicht möglich."""
+    monkeypatch.setattr(mail_module.smtplib, "SMTP", _FakeSMTP)
+    mailer = WorkspaceMailer(mailbox="rechnungen@beispiel.de", from_name="UG", auth_mode="relay", smtp_host="smtp-relay.gmail.com")
+    await mailer.send(OutgoingMail(to=["kunde@firma.de"], subject="Test", text="x"))
+    assert _FakeSMTP.calls == ["connect:smtp-relay.gmail.com:587", "ehlo", "starttls", "ehlo", "send:kunde@firma.de", "quit"]
+    assert mailer.has_inbox is False and await mailer.fetch_unprocessed() == []
+    with pytest.raises(MailNotConfiguredError):
+        WorkspaceMailer(mailbox="r@beispiel.de", from_name="UG", auth_mode="relay", smtp_host="")
+
+
+def test_relay_defaults_to_google_relay_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import get_settings
+
+    s = get_settings()
+    orig = (s.mail_provider, s.mail_auth_mode, s.mail_mailbox, s.smtp_host)
+    try:
+        for key, value in (("mail_provider", "google"), ("mail_auth_mode", "relay"), ("mail_mailbox", "r@beispiel.de"),
+                           ("smtp_host", "")):
+            object.__setattr__(s, key, value)
+        assert s.mail_configured and s.mail_servers[:3] == ("smtp-relay.gmail.com", 587, "starttls")
+    finally:
+        for key, value in zip(("mail_provider", "mail_auth_mode", "mail_mailbox", "smtp_host"), orig, strict=True):
+            object.__setattr__(s, key, value)
+
+
 async def test_smtp_errors_become_mail_error(monkeypatch: pytest.MonkeyPatch) -> None:
     class Broken(_FakeSMTP):
         def send_message(self, msg: Any) -> None:

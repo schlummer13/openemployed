@@ -47,9 +47,16 @@ class Settings(BaseSettings):
     auth_oidc_label: str = "Single Sign-on"
 
     # ── Design der PDF-Dokumente (Rechnung, Angebot, Mahnung) ──
-    pdf_design: Literal["klassisch", "modern", "elegant", "kompakt"] = "klassisch"
+    pdf_design: Literal["klassisch", "modern", "elegant", "kompakt", "band", "seitenleiste", "minimal"] = "klassisch"
     pdf_accent: str = Field(default="#0f172a", pattern=r"^#[0-9a-fA-F]{6}$")   # Akzentfarbe (Linien, Überschriften, Tabellenkopf)
     pdf_font: Literal["sans", "serif"] = "sans"
+    pdf_font_size: Literal["klein", "normal", "gross"] = "normal"
+    pdf_logo_position: Literal["links", "mitte", "rechts"] = "rechts"
+    pdf_logo_size: Literal["klein", "mittel", "gross"] = "mittel"
+    pdf_zebra: bool = False             # Tabellenzeilen abwechselnd hinterlegen
+    pdf_pay_box: bool = True            # Zahlungshinweis-Kasten unter der Rechnung
+    pdf_girocode: bool = True           # QR-Code (GiroCode) im Zahlungshinweis
+    pdf_footer_note: str = Field(default="", max_length=300)   # zusätzlicher Text in der Fußzeile
 
     # ── Steuern (⚠️ mit Steuerberater/Finanzamt abstimmen) ──
     vat_filing: Literal["monthly", "quarterly"] = "quarterly"
@@ -66,7 +73,7 @@ class Settings(BaseSettings):
     mail_provider: str = "google"
     # service_account (Google), oauth_client (Microsoft 365), app_password (Benutzer/Passwort, alle Anbieter),
     # local = Testmodus: unverschlüsseltes SMTP an einen lokalen Mail-Fänger (Mailpit), kein Postfachabruf – in Produktion verboten
-    mail_auth_mode: Literal["service_account", "oauth_client", "app_password", "local"] = "service_account"
+    mail_auth_mode: Literal["service_account", "oauth_client", "app_password", "relay", "local"] = "service_account"
     mail_mailbox: str = ""
     mail_from_name: str = ""
     mail_username: str = ""              # leer = MAIL_MAILBOX (manche Anbieter melden mit abweichendem Benutzernamen an)
@@ -258,6 +265,8 @@ class Settings(BaseSettings):
 
         p = PROVIDERS.get(self.mail_provider, PROVIDERS["smtp"])
         smtp_host = self.smtp_host or p.smtp_host
+        if self.mail_auth_mode == "relay" and self.mail_provider == "google" and not self.smtp_host:
+            smtp_host = "smtp-relay.gmail.com"      # Google-SMTP-Relay (Server-IP in der Admin-Konsole freigegeben)
         smtp_port = self.smtp_port or (p.smtp_port if not self.smtp_host else 587)
         security = self.smtp_security if self.smtp_security != "auto" else ("ssl" if smtp_port == 465 else "starttls")
         return smtp_host, smtp_port, security, self.imap_host or p.imap_host, self.imap_port or p.imap_port
@@ -268,7 +277,7 @@ class Settings(BaseSettings):
             return False
         if self.mail_auth_mode == "app_password":
             return bool(self.mail_app_password.get_secret_value())
-        if self.mail_auth_mode == "local":
+        if self.mail_auth_mode in ("local", "relay"):
             return True
         if self.mail_auth_mode == "oauth_client":
             return bool(self.ms_tenant_id and self.ms_client_id and self.ms_client_secret.get_secret_value())

@@ -127,6 +127,7 @@ bzw. `POST /api/mail/test` und `POST /api/mail/test-inbox` (prüft das Postfach,
 |---|---|---|---|
 | Google Workspace | `google` | `service_account` | Dienstkonto mit domänenweiter Delegation, Bereich `https://mail.google.com/` |
 | Gmail / Workspace ohne Dienstkonto | `google` | `app_password` | App-Passwort, setzt 2-Schritt-Bestätigung voraus |
+| Google Workspace SMTP-Relay (nur Versand) | `google` | `relay` | Kein Passwort, keine Schlüsseldatei: Die Server-IP wird in der Admin-Konsole freigegeben (siehe unten); Host `smtp-relay.gmail.com`, Port 587, TLS Pflicht; kein Belegeingang per IMAP |
 | Microsoft 365 / Exchange Online | `microsoft` | `oauth_client` | App-Registrierung, siehe unten (Passwort-SMTP ist bei Microsoft abgeschaltet) |
 | IONOS, STRATO, Hetzner, mailbox.org, Posteo, GMX, WEB.DE, Telekom, iCloud, Fastmail, Zoho | `ionos`, `strato`, `hetzner`, `mailbox_org`, `posteo`, `gmx`, `webde`, `telekom`, `icloud`, `fastmail`, `zoho` | `app_password` | ggf. IMAP/SMTP im Webmail aktivieren bzw. App-Passwort anlegen |
 | netcup-Webhosting, ALL-INKL | `netcup`, `allinkl` | `app_password` | `SMTP_HOST`/`IMAP_HOST` aus dem Kundenmenü (z. B. `mxe8xx.netcup.net`) |
@@ -136,6 +137,14 @@ Weicht der Anmeldename von der Adresse ab, `MAIL_USERNAME` setzen. Belegeingang:
 Label `openemployed/verarbeitet`; bei allen anderen werden sie in den Ordner `MAIL_PROCESSED_FOLDER` verschoben (nie gelöscht).
 Abgeholt werden Mails mit Anhang der letzten 60 Tage aus `MAIL_IMAP_FOLDER` – am besten Rechnungen per Postfachregel in einen
 eigenen Ordner sortieren oder eine eigene Adresse (z. B. belege@…) als `MAIL_IMAP_MAILBOX` nutzen.
+
+### Google SMTP-Relay einrichten (einmalig, als Workspace-Administrator)
+
+*Admin-Konsole → Apps → Google Workspace → Gmail → Routing → SMTP-Relay-Dienst → Hinzufügen*: Erlaubte Absender „Nur Adressen
+meiner Domains“, „Nur Verbindungen von bestimmten IP-Adressen akzeptieren“ (die öffentliche IP des Servers), „SMTP-Authentifizierung
+erforderlich“ **aus**, „TLS-Verschlüsselung erforderlich“ **an**. Danach `MAIL_PROVIDER=google`, `MAIL_AUTH_MODE=relay` und
+`MAIL_MAILBOX` (Absenderadresse einer eigenen Domain) setzen. Der Relay kann nur senden – Belegeingang per E-Mail bleibt aus.
+Die Freigabe gilt für die ganze IP: Nur auf Servern aktivieren, denen man vertraut.
 
 ### Microsoft 365 einrichten (einmalig, als Exchange-Administrator)
 

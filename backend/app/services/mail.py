@@ -51,8 +51,10 @@ class Provider:
 
 # Voreinstellungen; Hosts lassen sich jederzeit per SMTP_HOST/IMAP_HOST überschreiben
 PROVIDERS: dict[str, Provider] = {
-    "google": Provider("Google Workspace / Gmail", "smtp.gmail.com", 587, "imap.gmail.com", auth=("service_account", "app_password"),
-                       hint="Dienstkonto mit domänenweiter Delegation (empfohlen) oder App-Passwort bei 2-Schritt-Bestätigung"),
+    "google": Provider("Google Workspace / Gmail", "smtp.gmail.com", 587, "imap.gmail.com",
+                       auth=("service_account", "app_password", "relay"),
+                       hint="Dienstkonto mit domänenweiter Delegation, App-Passwort bei 2-Schritt-Bestätigung oder SMTP-Relay "
+                            "(Server-IP in der Admin-Konsole freigegeben, ohne Passwort – nur Versand)"),
     "microsoft": Provider("Microsoft 365 / Exchange Online", "smtp.office365.com", 587, "outlook.office365.com", auth=("oauth_client",),
                           hint="App-Registrierung in Entra ID mit SMTP.SendAsApp und IMAP.AccessAsApp; Postfachberechtigung per "
                                "Exchange-PowerShell – Anleitung in docs/betrieb.md"),
@@ -260,7 +262,7 @@ class MicrosoftTokenProvider:
             return self._token
 
 
-AuthMode = Literal["service_account", "oauth_client", "app_password", "local"]
+AuthMode = Literal["service_account", "oauth_client", "app_password", "relay", "local"]
 
 
 class WorkspaceMailer:
@@ -293,7 +295,7 @@ class WorkspaceMailer:
                                          else "Microsoft-App-Registrierung nicht eingerichtet")
         if auth_mode == "app_password" and not app_password:
             raise MailNotConfiguredError("MAIL_APP_PASSWORD ist nicht gesetzt")
-        if auth_mode != "local" and not smtp_host:
+        if auth_mode not in ("local",) and not smtp_host:
             raise MailNotConfiguredError("SMTP_HOST ist nicht gesetzt (für diesen Anbieter keine Voreinstellung)")
         if any(c in processed_folder for c in '"\\\r\n') or any(c in imap_folder for c in '"\\\r\n'):
             raise MailNotConfiguredError("Ungültiger IMAP-Ordnername")
@@ -313,6 +315,11 @@ class WorkspaceMailer:
         self._processed_folder = processed_folder
         self._timeout = timeout
         self._ssl = ssl.create_default_context()
+
+    @property
+    def has_inbox(self) -> bool:
+        """Belegeingang per IMAP ist nur mit Anmeldung möglich – ein SMTP-Relay kann ausschließlich senden."""
+        return self._auth_mode not in ("local", "relay")
 
     @property
     def uses_gmail_labels(self) -> bool:
@@ -353,7 +360,9 @@ class WorkspaceMailer:
             if self._smtp_security == "starttls":
                 smtp.starttls(context=self._ssl)
                 smtp.ehlo()
-            if self._auth_mode in ("service_account", "oauth_client"):
+            if self._auth_mode == "relay":
+                pass  # SMTP-Relay: Der Server ist per IP-Adresse freigegeben, es gibt keine Anmeldung (Verbindung bleibt TLS-verschlüsselt)
+            elif self._auth_mode in ("service_account", "oauth_client"):
                 auth = xoauth2_string(self._username if self._auth_mode == "oauth_client" else self.mailbox,
                                       self._require_tokens().access_token())
                 smtp.auth("XOAUTH2", lambda challenge=None: auth, initial_response_ok=True)
@@ -433,8 +442,8 @@ class WorkspaceMailer:
                 conn.logout()
 
     async def fetch_unprocessed(self, limit: int = 50) -> list[IncomingMail]:
-        if self.is_local:
-            return []  # Testmodus: kein Postfach zum Abrufen
+        if not self.has_inbox:
+            return []  # Testmodus bzw. SMTP-Relay: kein Postfach zum Abrufen
         try:
             return await asyncio.to_thread(self._fetch_sync, limit)
         except (imaplib.IMAP4.error, OSError) as exc:
@@ -475,7 +484,7 @@ class WorkspaceMailer:
 
     async def mark_processed(self, uid: str) -> None:
         """Gmail: Label „openemployed/verarbeitet“; sonst Verschieben in den Ordner „openemployed-verarbeitet“ (nie löschen)."""
-        if self.is_local:
+        if not self.has_inbox:
             return
         try:
             await asyncio.to_thread(self._mark_sync, uid)
