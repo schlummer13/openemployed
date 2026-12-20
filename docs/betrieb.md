@@ -1,10 +1,9 @@
-# Betrieb – Installation, Updates, Datensicherung, KI-Hardware
+# Betrieb – Installation, Updates, Datensicherung, MCP-Module
 
 ## 1. Server & Mindestanforderungen
 
 OpenEmployed läuft auf jedem 64-Bit-Linux-Server (z. B. Debian 12/13 oder Ubuntu LTS) mit Docker und Docker Compose v2.
-Entscheidend für einen zuverlässigen Betrieb sind die Ressourcen – insbesondere je nachdem, ob die lokale KI (Ollama)
-auf demselben Server mitläuft:
+Entscheidend für einen zuverlässigen Betrieb sind ausreichende Ressourcen für Datenbank, Documenso und die automatischen Updates:
 
 | Betriebsprofil | CPU | RAM | Speicher (SSD/NVMe) | Geeignet für |
 |---|---|---|---|---|
@@ -34,8 +33,8 @@ In der `.env` setzen:
 | `DEV_LOGIN_ENABLED` | `false` (in Produktion technisch verboten) |
 | Google-Login | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `AUTH_ALLOWED_DOMAIN` |
 | E-Mail | `MAIL_MAILBOX` + Dienstkonto (`secrets/google-mail-service-account.json`) |
-| Versionen | `DOCUMENSO_IMAGE` auf eine feste Version pinnen (`OLLAMA_IMAGE` ist bereits gepinnt) |
-| KI-Modell | `OLLAMA_MODEL` passend zum RAM des Servers (siehe Abschnitt 4) |
+| Versionen | `DOCUMENSO_IMAGE` auf eine feste Version pinnen |
+| KI / MCP | optional, im laufenden Betrieb in der App einstellbar (siehe Abschnitt 4) |
 
 DNS: A-/AAAA-Records für `app`, `portal`, `sign` auf den Server.
 
@@ -318,7 +317,7 @@ darauf, dass die Software selbst nie der Engpass ist und sich nach Störungen vo
 - **Schutz vor Hängern:** Für Datenbankabfragen gilt eine Obergrenze von 30 s (Backend-Pool) bzw. 60 s (Postgres-Default), Sperren werden nach 15 s abgebrochen,
   vergessene Transaktionen nach 120 s. Eine freie Verbindung wird höchstens 10 s lang gesucht, danach kommt eine klare
   Fehlermeldung statt endlosen Wartens.
-- **Healthchecks** für alle wichtigen Dienste (Datenbank, Ledger, Backend, Oberfläche, Documenso, Sandbox, Mailpit, Ollama).
+- **Healthchecks** für alle wichtigen Dienste (Datenbank, Ledger, Backend, Oberfläche, Documenso, Sandbox, Mailpit).
   `restart: unless-stopped` startet ausgefallene Dienste neu. Die Oberfläche startet erst, wenn das Backend gesund ist.
 - **Postgres-Tuning** für kleine Server (2–4 GB RAM): `shared_buffers` 256 MB, `work_mem` 8 MB, SSD-optimierte Kosten.
   Die Datensicherheit bleibt unverändert, `fsync` und `synchronous_commit` sind an. Bei mehr RAM in `docker-compose.yml`

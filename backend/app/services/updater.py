@@ -30,7 +30,7 @@ HEARTBEAT_FILE = "heartbeat"
 SHA_FILE = "current_sha"
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-BRANCH_RE = re.compile(r"^[A-Za-z0-9_./-]{1,80}$")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,79}$")  # kein führendes "-" (Git-Option)
 
 _LAST_CHECK_MEM: dict[str, Any] | None = None
 

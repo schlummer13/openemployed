@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ledger:
+    runs-on: ubuntu-latest
+    env:
+      LEDGER_TEST_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ledger
+      - run: cd ledger && cargo fmt --check && cargo clippy --all-targets -- -D warnings
+      - run: cd ledger && cargo test
+
+  backend:
+    runs-on: ubuntu-latest
+    env:
+      BACKEND_TEST_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          cd backend
+          python -m venv .venv
+          .venv/bin/pip install -e ".[dev]"
+      - run: cd backend && .venv/bin/ruff check . && .venv/bin/mypy app
+      - run: cd backend && .venv/bin/python -m pytest

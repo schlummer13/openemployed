@@ -97,6 +97,10 @@ while true; do
   refresh_meta
   if [ -f "$REQUEST_FILE" ]; then
     branch="$(jq -r '.branch // "main"' "$REQUEST_FILE" 2>/dev/null || echo main)"
+    # Nur sichere Branch-Namen (kein führendes "-", keine Sonderzeichen) – sonst Standard-Branch
+    case "$branch" in
+      -*|*..*|*[!A-Za-z0-9_./-]*|"") echo "Ungültiger Branch '$branch' – verwende main"; branch=main ;;
+    esac
     rm -f "$REQUEST_FILE"
     run_update "$branch" || true
   fi
