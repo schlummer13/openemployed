@@ -199,6 +199,28 @@ async def _create_product(conn: AsyncConnection, tenant_id: UUID, user: User, ar
     return md.product_out(await md.create_product(conn, tenant_id, data, f"mcp:{user.email}"))
 
 
+async def _update_product(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
+    """Ändert ein bestehendes Produkt (Preis, Name, Steuerfall …), gefunden per id oder sku. Rechnungen bleiben unberührt."""
+    from app.api.core_schemas import ProductIn
+    from app.services import masterdata as md
+
+    ident = str(args.get("id") or "").strip()
+    sku = str(args.get("sku") or "").strip()
+    if not ident and not sku:
+        raise ValueError("id oder sku des Produkts angeben")
+    rows = await md.list_products(conn, tenant_id, True)
+    match = next((r for r in rows if (ident and str(r["id"]) == ident) or (not ident and r["sku"] == sku)), None)
+    if match is None:
+        raise ValueError("Produkt nicht gefunden")
+    current = {k: match[k] for k in ("sku", "name", "description", "unit_code", "price", "price_basis", "tax_case", "billing", "active")}
+    current["price"] = str(current["price"])
+    changes = {k: v for k, v in args.items() if k in current and k != "id" and v is not None}
+    if "sku" in changes and not ident:
+        changes.pop("sku")  # Artikelnummer dient hier nur zum Finden
+    data = _validated(ProductIn, {**current, **changes}, "Produktdaten")
+    return md.product_out(await md.update_product(conn, tenant_id, match["id"], data, f"mcp:{user.email}"))
+
+
 async def _create_supplier(conn: AsyncConnection, tenant_id: UUID, user: User, args: dict[str, Any]) -> Any:
     from app.api.expense_routes import SupplierIn
     from app.services import receipts as rc
@@ -386,6 +408,19 @@ TOOLS: tuple[McpTool, ...] = (
                         "unit_code": {"type": "string"}, "price": {"type": "string"}, "price_basis": {"type": "string"},
                         "tax_case": {"type": "string"}, "billing": {"type": "string"}, "active": {"type": "boolean"}}},
         _create_product,
+        write_draft=True,
+    ),
+    McpTool(
+        "update_product", "mcp_invoices", "sales", "write",
+        "Ändert ein bestehendes Produkt oder eine Dienstleistung (nur wenn Entwurfs-Schreibrecht aktiv ist). Das Produkt wird per id "
+        "oder sku gefunden; alle übrigen Felder sind optional und ersetzen nur das Genannte: name, description, unit_code, price "
+        "(Zeichenkette), price_basis, tax_case (z. B. OUT_DE_19, OUT_KLEINUNTERNEHMER), billing, active. Bereits ausgestellte Rechnungen "
+        "bleiben unverändert.",
+        {"type": "object",
+         "properties": {"id": {"type": "string"}, "sku": {"type": "string"}, "name": {"type": "string"}, "description": {"type": "string"},
+                        "unit_code": {"type": "string"}, "price": {"type": "string"}, "price_basis": {"type": "string"},
+                        "tax_case": {"type": "string"}, "billing": {"type": "string"}, "active": {"type": "boolean"}}},
+        _update_product,
         write_draft=True,
     ),
     McpTool(
@@ -638,7 +673,7 @@ async def handle_rpc(
         return _rpc_ok(req_id, {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "openemployed", "version": "1.0.2"},
+            "serverInfo": {"name": "openemployed", "version": "1.0.3"},
         })
 
     s = get_settings()

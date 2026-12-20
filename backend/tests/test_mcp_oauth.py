@@ -218,3 +218,36 @@ def test_design_preview_uses_company_data_and_validates(auth_client: TestClient,
     assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf" and pdf.content.endswith(b"Echte Firma GmbH")
     for bad in ({"design": "bunt"}, {"accent": "rot"}, {"font": "comic"}, {"logo_pos": "oben"}, {"font_size": "riesig"}):
         assert auth_client.get("/api/company-profile/design-preview-html", params=bad).status_code == 422, bad
+
+
+async def test_mcp_update_product_changes_only_given_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    """update_product findet per sku, ersetzt nur genannte Felder und lässt alles andere unverändert."""
+    import uuid
+    from decimal import Decimal
+
+    from app.services import masterdata as md
+    from app.services import mcp_server
+
+    pid = uuid.uuid4()
+    row = {"id": pid, "sku": "NH-PY-01", "name": "Nachhilfe Python", "description": None, "unit_code": "HUR", "price": Decimal("15.0000"),
+           "price_basis": "net", "tax_case": "OUT_DE_19", "billing": "hourly", "active": True}
+    saved: dict[str, object] = {}
+
+    async def fake_list(_conn: object, _tenant: object, _inactive: bool) -> list[dict[str, object]]:
+        return [row]
+
+    async def fake_update(_conn: object, _tenant: object, product_id: object, data: object, actor: str) -> dict[str, object]:
+        saved.update(id=product_id, data=data.model_dump(), actor=actor)  # type: ignore[attr-defined]
+        return {**row, "price": Decimal("20.0000")}
+
+    monkeypatch.setattr(md, "list_products", fake_list)
+    monkeypatch.setattr(md, "update_product", fake_update)
+    user = type("U", (), {"email": "admin@test.de"})()
+    out = await mcp_server._update_product(None, uuid.uuid4(), user, {"sku": "NH-PY-01", "price": "20.00"})  # type: ignore[arg-type]
+    assert saved["id"] == pid and saved["actor"] == "mcp:admin@test.de"
+    assert saved["data"]["price"] == Decimal("20.00") and saved["data"]["name"] == "Nachhilfe Python"  # type: ignore[index]
+    assert out["price"] == Decimal("20.0000")
+    with pytest.raises(ValueError, match="nicht gefunden"):
+        await mcp_server._update_product(None, uuid.uuid4(), user, {"sku": "GIBT-ES-NICHT", "price": "1"})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="id oder sku"):
+        await mcp_server._update_product(None, uuid.uuid4(), user, {"price": "1"})  # type: ignore[arg-type]
