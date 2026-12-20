@@ -305,8 +305,11 @@ services:
     build: ./infra/updater
     environment:
       TZ: Europe/Berlin
+      # Der Updater ruft Compose gegen den Docker des Hosts auf: Der Projektordner muss darin unter seinem
+      # echten Host-Pfad liegen, sonst zeigen relative Bind-Mounts (backup.sh, secrets, …) ins Leere.
+      UPDATER_WORKSPACE: ${PWD}
     volumes:
-      - .:/workspace
+      - .:${PWD}
       - /var/run/docker.sock:/var/run/docker.sock
       - update-trigger:/update-trigger
 
