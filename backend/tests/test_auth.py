@@ -96,6 +96,32 @@ def test_origin_check_logic() -> None:
     assert not mw._allowed(None, None)
 
 
+async def _run_origin_check(path: str, headers: list[tuple[bytes, bytes]]) -> bool:
+    """True, wenn die Anfrage an die App durchgereicht wurde (nicht mit 403 abgelehnt)."""
+    reached: list[bool] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        reached.append(True)
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b""}
+
+    async def send(_msg: Any) -> None:
+        return None
+
+    mw = OriginCheckMiddleware(app=app, allowed_origin="https://app.beispiel.de")
+    await mw({"type": "http", "method": "POST", "path": path, "headers": headers}, receive, send)
+    return bool(reached)
+
+
+async def test_mcp_endpoint_reachable_without_origin_but_not_with_cookie() -> None:
+    # Claude ruft /api/mcp ohne Origin und ohne Cookie auf (erst ohne Token → 401, dann mit Bearer)
+    assert await _run_origin_check("/api/mcp", [(b"content-type", b"application/json")])
+    # mit Browser-Cookie bleibt der CSRF-Schutz aktiv; andere Pfade ebenfalls
+    assert not await _run_origin_check("/api/mcp", [(b"cookie", b"session=x")])
+    assert not await _run_origin_check("/api/invoices", [(b"content-type", b"application/json")])
+
+
 # ───────────────────────── kompletter Ablauf ─────────────────────────
 
 

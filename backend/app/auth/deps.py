@@ -123,7 +123,9 @@ class OriginCheckMiddleware:
                 headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
                 # API-Schlüssel (Bearer) ohne Cookie: kein CSRF-Risiko, Herkunftsprüfung entfällt
                 api_key = headers.get("authorization", "")[:10].lower() == "bearer sl_" and "cookie" not in headers
-                if not api_key and not self._allowed(headers.get("origin"), headers.get("referer")):
+                # MCP: Claude fragt zuerst ohne Anmeldung an (erwartet 401 + WWW-Authenticate); ohne Cookie gibt es kein CSRF-Risiko
+                mcp_no_cookie = path.rstrip("/") == "/api/mcp" and "cookie" not in headers
+                if not api_key and not mcp_no_cookie and not self._allowed(headers.get("origin"), headers.get("referer")):
                     await _forbidden(send)
                     return
         await self.app(scope, receive, send)
