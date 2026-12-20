@@ -194,3 +194,11 @@ def test_design_preview_validates_choice(auth_client: TestClient, monkeypatch: p
     assert ok.status_code == 200 and ok.headers["content-type"] == "application/pdf" and ok.content.endswith(b"modern")
     for bad in ({"design": "bunt"}, {"accent": "red"}, {"font": "comic"}):
         assert auth_client.get("/api/company-profile/design-preview", params=bad).status_code == 422
+
+
+def test_design_preview_html_is_screen_friendly(auth_client: TestClient) -> None:
+    res = auth_client.get("/api/company-profile/design-preview-html", params={"design": "modern", "accent": "#1d4ed8"})
+    assert res.status_code == 200
+    html = res.json()["html"]
+    assert "Muster GmbH" in html and "background: #1d4ed8" in html and "position: static" in html
+    assert auth_client.get("/api/company-profile/design-preview-html", params={"accent": "rot"}).status_code == 422

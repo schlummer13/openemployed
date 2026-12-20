@@ -138,6 +138,20 @@ def sample_snapshot() -> dict[str, Any]:
     }
 
 
+SCREEN_CSS = """
+html { background: #e2e8f0; }
+body { width: 165mm; margin: 0 auto; padding: 20mm 20mm 12mm 25mm; background: #ffffff; min-height: 297mm; }
+footer { position: static; margin-top: 14mm; width: auto; }
+footer .page { display: none; }
+"""
+
+
+def render_design_preview_html(design: str, accent: str, font: str) -> str:
+    """Bildschirmfassung der Beispielrechnung (für die Live-Vorschau in der App; Seitenränder und Fußzeile nachgebildet)."""
+    return render_html("VORSCHAU", sample_snapshot(), logo_data_uri=None,
+                       css=design_css(design, accent, font) + SCREEN_CSS)
+
+
 def render_design_preview(design: str, accent: str, font: str) -> bytes:
     """PDF der Beispielrechnung im gewählten Design (ohne Logo-Abfrage, ohne XML)."""
     from weasyprint import HTML

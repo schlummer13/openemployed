@@ -111,6 +111,16 @@ function Settings({ initialGroup }: { initialGroup: string }) {
     void api<ElsterStatus>("GET", "/api/elster/status").then(setElster).catch(() => undefined);
   }, []);
   useEffect(load, [load]);
+  const designValue = (k: string): string => String((k in draft ? draft[k] : data?.fields.find((x) => x.key === k)?.value) ?? "");
+  const designQuery = new URLSearchParams({ design: designValue("pdf_design"), accent: designValue("pdf_accent"), font: designValue("pdf_font") }).toString();
+  const [previewHtml, setPreviewHtml] = useState("");
+  useEffect(() => {
+    if (group !== "design" || !data) return;
+    const t = setTimeout(() => {
+      void api<{ html: string }>("GET", `/api/company-profile/design-preview-html?${designQuery}`).then((r) => setPreviewHtml(r.html)).catch(() => undefined);
+    }, 350);
+    return () => clearTimeout(t);
+  }, [group, designQuery, data === null]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!data) return <PageSkeleton stats={0} />;
   const fields = data.fields.filter((f) => f.group === group);
   const value = (f: F) => (f.key in draft ? draft[f.key] : f.kind === "secret" ? "" : f.value ?? "");
@@ -175,13 +185,17 @@ function Settings({ initialGroup }: { initialGroup: string }) {
           </Field>
         ))}
       </div>
+      {group === "design" && (
+        <div className="mt-5">
+          <p className="mb-2 text-xs text-slate-500">Vorschau mit einer Beispielrechnung – aktualisiert sich bei jeder Änderung. Gespeichert wird erst mit „Speichern“.</p>
+          <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-white/10" style={{ width: 794 * 0.7, height: 1123 * 0.7, maxWidth: "100%" }}>
+            <iframe title="Design-Vorschau" sandbox="" srcDoc={previewHtml} style={{ width: 794, height: 1123, border: 0, transform: "scale(0.7)", transformOrigin: "0 0", background: "#e2e8f0" }} />
+          </div>
+        </div>
+      )}
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         {group === "mail" && <Button onClick={() => void testMail()}>Testmail an mich</Button>}
-        {group === "design" && <Button onClick={() => {
-          const v = (k: string) => String(value(data.fields.find((x) => x.key === k) as F) ?? "");
-          const q = new URLSearchParams({ design: v("pdf_design"), accent: v("pdf_accent"), font: v("pdf_font") });
-          window.open(`/api/company-profile/design-preview?${q.toString()}`, "_blank", "noopener");
-        }}>Vorschau mit Beispielrechnung</Button>}
+        {group === "design" && <Button onClick={() => window.open(`/api/company-profile/design-preview?${designQuery}`, "_blank", "noopener")}>Als PDF öffnen</Button>}
         <Button variant="primary" disabled={busy || Object.keys(draft).length === 0} onClick={() => void save()}>Speichern</Button>
       </div>
       {group === "ai" && mcp && (

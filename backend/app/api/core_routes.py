@@ -342,13 +342,28 @@ async def invoice_deliveries(request: Request, invoice_id: UUID, _u: CurrentUser
 # ───────────────────────── PDF-Design ─────────────────────────
 
 
-@router.get("/company-profile/design-preview", tags=["firma"], response_class=Response)
-async def design_preview(_u: CurrentUser, design: str = "klassisch", accent: str = "#0f172a", font: str = "sans") -> Response:
-    """Beispielrechnung im gewählten Design (zum Ausprobieren, bevor es gespeichert wird)."""
+def _check_design(design: str, accent: str, font: str) -> None:
     from app.einvoice import pdf as pdf_module
 
     if design not in pdf_module.DESIGNS or font not in ("sans", "serif") or not pdf_module._HEX.match(accent):
         raise HTTPException(422, "Ungültige Design-Auswahl")
+
+
+@router.get("/company-profile/design-preview-html", tags=["firma"])
+async def design_preview_html(_u: CurrentUser, design: str = "klassisch", accent: str = "#0f172a", font: str = "sans") -> dict[str, str]:
+    """Live-Vorschau als HTML (wird im Browser in einem gesperrten iframe angezeigt)."""
+    from app.einvoice import pdf as pdf_module
+
+    _check_design(design, accent, font)
+    return {"html": pdf_module.render_design_preview_html(design, accent, font)}
+
+
+@router.get("/company-profile/design-preview", tags=["firma"], response_class=Response)
+async def design_preview(_u: CurrentUser, design: str = "klassisch", accent: str = "#0f172a", font: str = "sans") -> Response:
+    """Beispielrechnung als PDF im gewählten Design (zum Ausprobieren, bevor es gespeichert wird)."""
+    from app.einvoice import pdf as pdf_module
+
+    _check_design(design, accent, font)
     content = await asyncio.to_thread(pdf_module.render_design_preview, design, accent, font)
     return Response(content, media_type="application/pdf", headers={"Content-Disposition": 'inline; filename="vorschau.pdf"'})
 
