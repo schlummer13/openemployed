@@ -129,8 +129,10 @@ def design_css(opts: dict[str, Any]) -> str:
 # Bildschirmfassung für die Live-Vorschau im Browser (Seitenränder und Fußzeile nachgebildet)
 SCREEN_CSS = """
 html { background: #e2e8f0; }
-body { width: 165mm; margin: 0 auto; padding: 20mm 20mm 12mm 25mm; background: #ffffff; min-height: 297mm; }
-footer { position: static; margin-top: 14mm; width: auto; }
+body { width: 165mm; margin: 0 auto; padding: 20mm 20mm 12mm 25mm; background: #ffffff; min-height: 297mm;
+       display: flex; flex-direction: column; }
+/* Im PDF steht die Fußzeile im Seitenrand unten; in der Bildschirmfassung wandert sie ans Ende der Seite */
+footer { position: static; order: 99; margin-top: auto; padding-top: 14mm; width: auto; }
 footer .page { display: none; }
 """
 
