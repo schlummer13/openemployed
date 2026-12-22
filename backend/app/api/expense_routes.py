@@ -268,6 +268,13 @@ async def extract_receipt_file(request: Request, file_id: UUID, user: CurrentUse
     return jsonable_encoder(await run(request, fn))
 
 
+@router.delete("/receipt-files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_receipt_file(request: Request, file_id: UUID, user: CurrentUser) -> Response:
+    """Fehl-Upload entfernen – nur wenn die Datei nie einem Beleg zugeordnet wurde (GoBD)."""
+    await run(request, lambda conn: rc.delete_receipt_file(conn, tenant(), file_id, user.email))
+    return Response(status_code=204)
+
+
 @router.get("/receipts", response_model=list[ReceiptOut])
 async def list_receipts(request: Request, _u: CurrentUser) -> list[dict[str, Any]]:
     return await run(request, lambda conn: rc.list_receipts(conn, tenant()))
