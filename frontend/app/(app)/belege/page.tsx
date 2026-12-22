@@ -285,6 +285,14 @@ export default function ReceiptsPage() {
       load();
     });
 
+  const removeFile = (f: { id: string; file_name: string }) =>
+    act(async () => {
+      if (!(await confirm({ title: "Datei löschen?", tone: "danger", confirmLabel: "Löschen", message: `„${f.file_name}“ wurde nie einem Beleg zugeordnet und wird endgültig entfernt.` }))) return;
+      await api("DELETE", `/api/receipt-files/${f.id}`);
+      setInbox((xs: typeof inbox) => xs.filter((x: (typeof inbox)[number]) => x.id !== f.id));
+      load();
+    });
+
   const saveSupplier = (e: FormEvent) => {
     e.preventDefault();
     if (!supplierForm) return;
@@ -347,6 +355,7 @@ export default function ReceiptsPage() {
                     <span className="flex gap-2">
                       <a className="text-sm text-brand-700 hover:underline dark:text-brand-300" href={`/api/receipt-files/${f.id}`} target="_blank" rel="noopener">Ansehen</a>
                       <Button className="!px-2.5 !h-7 !py-0 !text-xs" variant="primary" onClick={() => { setNotice(null); setHints([]); setForm({ ...EMPTY, id: null, file_id: f.id, file_name: f.file_name }); }}>Erfassen</Button>
+                      <Button variant="ghost" className="!px-2.5 !h-7 !py-0 !text-xs" onClick={() => removeFile(f)} disabled={busy}>Löschen</Button>
                     </span>
                   </li>
                 ))}
@@ -457,6 +466,7 @@ export default function ReceiptsPage() {
                     <td className="whitespace-nowrap text-right">
                       {r.file_id && <a className="mr-2 text-sm text-brand-700 hover:underline dark:text-brand-300" href={`/api/receipt-files/${r.file_id}`} target="_blank" rel="noopener">Datei</a>}
                       <Button className="!h-7 !px-2.5 !text-xs" onClick={() => openForm(r)}>Bearbeiten</Button>
+                      <Button variant="ghost" className="!h-7 !px-2.5 !text-xs" onClick={() => remove(r)} disabled={busy}>Löschen</Button>
                     </td>
                   </tr>
                 ))}

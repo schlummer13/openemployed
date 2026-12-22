@@ -204,6 +204,25 @@ async def get_file(conn: AsyncConnection, tenant_id: UUID, file_id: UUID) -> Row
     return row
 
 
+async def delete_receipt_file(conn: AsyncConnection, tenant_id: UUID, file_id: UUID, actor: str) -> None:
+    """Fehl-Upload entfernen: nur Dateien, die nie einem Beleg zugeordnet wurden.
+
+    Die GoBD-Grenze sichert zusätzlich der DB-Trigger receipt_files_delete_guard ab.
+    """
+    exists = await conn.scalar(text("SELECT id FROM receipt_files WHERE tenant_id = :t AND id = :id"),
+                               {"t": tenant_id, "id": file_id})
+    if exists is None:
+        raise NotFoundError("Datei nicht gefunden")
+    referenced = await conn.scalar(
+        text("SELECT 1 FROM receipts r WHERE r.file_id = :f "
+             "UNION ALL SELECT 1 FROM receipt_extractions e WHERE e.file_id = :f LIMIT 1"), {"f": file_id})
+    if referenced:
+        raise ReceiptStateError("Datei ist einem Beleg zugeordnet und kann nicht gelöscht werden")
+    await conn.execute(text("DELETE FROM receipt_files WHERE id = :id"), {"id": file_id})
+    await audit.record(conn, tenant_id=tenant_id, actor=actor, action="receipt_file.deleted", entity_type="receipt_file",
+                       entity_id=file_id)
+
+
 # ───────────────────────── Belege ─────────────────────────
 
 RECEIPT_COLUMNS = (
